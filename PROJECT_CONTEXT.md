@@ -1,6 +1,6 @@
 AKALT — FULL PRODUCT PLAN & FEATURE OVERVIEW
 “Discover food through short, real videos.”
-1️⃣ PRODUCT OVERVIEW
+1. PRODUCT OVERVIEW
 AKALT is a short-form vertical video food discovery platform that helps users:
 
 Discover what to eat
@@ -13,30 +13,30 @@ Showcase menu items through video
 Run offers
 Gain visibility without ads fatigue
 Track engagement and intent
-2️⃣ USER TYPES & ROLES
-👤 1. Regular User (Food Explorer)
+2. USER TYPES & ROLES
+1. Regular User (Food Explorer)
 Watches food videos
 Uploads reviews
 Likes, saves, comments
 Clicks “Order”
-🏪 2. Restaurant Account (Business)
+2. Restaurant Account (Business)
 Uploads official menu videos
 Manages profile & menu
 Views analytics
 Promotes items
-🛠️ 3. Admin (You)
+3. Admin (You)
 Moderation
 Feature toggles
 Content approvals (optional)
 System health
-3️⃣ APP PLATFORM
+3. APP PLATFORM
 Mobile App: Flutter (Android first, iOS later)
 Restaurant Dashboard: Web app (Flutter Web or React)
 Backend: Firebase
 Video Hosting: Cloudflare Stream (later)
 Maps: Google Maps SDK
-4️⃣ CORE APP FEATURES (DETAILED)
-🧱 A. AUTHENTICATION & ONBOARDING
+4. CORE APP FEATURES (DETAILED)
+A. AUTHENTICATION & ONBOARDING
 Screens:
 Splash Screen
 Login
@@ -57,19 +57,19 @@ role (user / restaurant)
 location
 favoriteTags
 createdAt
-🏠 B. HOME FEED (CORE EXPERIENCE)
+B. HOME FEED (CORE EXPERIENCE)
 What it is:
 TikTok-style vertical swipe feed
 Autoplay videos
 Sound on/off
 Infinite scrolling
 Interactions:
-❤️ Like
-💬 Comment
-🔖 Save
-🛒 Order
-➕ Follow restaurant
-🧠 FEED ALGORITHM (FeedScore)
+Like
+Comment
+Save
+Order
+Follow restaurant
+FEED ALGORITHM (FeedScore)
 Each video gets a FeedScore, calculated by:
 
 Factors:
@@ -87,7 +87,7 @@ Result:
 Higher score = shown to more users
 New videos get temporary boost
 Personalized feed per user
-🎥 C. VIDEO SYSTEM
+C. VIDEO SYSTEM
 Video Types:
 Restaurant Menu Video
 User Review Video
@@ -111,7 +111,7 @@ Add price (optional)
 Select tags
 Select restaurant (for users)
 Upload
-🏪 D. RESTAURANT PROFILES
+D. RESTAURANT PROFILES
 Public View:
 Restaurant info
 Location
@@ -123,8 +123,8 @@ Talabat
 WhatsApp
 Instagram
 Website
-⚠️ AKALT does NOT process payments (MVP)
-🌐 E. RESTAURANT DASHBOARD (WEB)
+AKALT does NOT process payments (MVP)
+E. RESTAURANT DASHBOARD (WEB)
 Why Web?
 Easier uploads
 Analytics clarity
@@ -141,7 +141,7 @@ Saves
 Order button clicks
 Top dishes
 Video performance
-🔍 F. SEARCH & DISCOVERY
+F. SEARCH & DISCOVERY
 Search By:
 Restaurant name
 Dish name
@@ -153,13 +153,13 @@ Google Map
 Restaurant pins
 Tap → view videos
 Filter by distance
-🗺️ G. LOCATION FEATURES
+G. LOCATION FEATURES
 Ask permission on first launch
 Used for:
 Feed relevance
 Nearby restaurants
 Map discovery
-⭐ H. ENGAGEMENT SYSTEM
+H. ENGAGEMENT SYSTEM
 User Engagement:
 Likes
 Comments
@@ -169,24 +169,24 @@ Rewards (UI only initially):
 Watch videos → earn points
 Save videos → earn points
 Wallet screen (future monetization)
-🔔 I. NOTIFICATIONS
+I. NOTIFICATIONS
 New restaurant videos
 Offers near you
 Comment replies
 Followed restaurant uploads
-👤 J. USER PROFILE
+J. USER PROFILE
 Shows:
 Username
 Avatar
 Saved videos
 Liked videos
 Upload history
-🔐 K. SECURITY & MODERATION
+K. SECURITY & MODERATION
 Firebase Security Rules
 Role-based access
 Report video
 Admin delete/block
-💰 L. MONETIZATION
+L. MONETIZATION
 Phase 1:
 Restaurant subscription (25 BHD/month)
 Phase 2:
@@ -196,7 +196,7 @@ Sponsored content
 Phase 3:
 Affiliate commissions
 Data insights (anonymized)
-🚀 M. LAUNCH STRATEGY
+M. LAUNCH STRATEGY
 Pre-Launch:
 Website + survey
 Instagram page
@@ -206,12 +206,12 @@ Launch:
 Android first
 Campus + food influencers
 QR posters
-🧪 N. TESTING & VALIDATION
+N. TESTING & VALIDATION
 Mock data testing
 Firebase emulator
 Internal beta
 Analytics verification
-📈 O. METRICS TO TRACK
+O. METRICS TO TRACK
 User Metrics:
 DAU / MAU
 Session time
@@ -220,9 +220,9 @@ Restaurant Metrics:
 Order clicks
 Video engagement
 Retention
-🧩 P. TECH STACK SUMMARY
+P. TECH STACK SUMMARY
 LayerToolFrontendFlutterBackendFirebaseAuthFirebase AuthDBFirestoreStorageFirebase / CloudflareMapsGoogle MapsCI/CDCodemagic
-🏁 FINAL NOTE (IMPORTANT)
+FINAL NOTE (IMPORTANT)
 AKALT is not just an app:
 
 It’s content

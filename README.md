@@ -1,4 +1,4 @@
-# Akalt 🌶️
+# Akalt 
 
 Akalt is a premium, video-first food discovery platform designed for the Bahraini market. It reimagines traditional text-heavy menus as an immersive, TikTok-style vertical video feed, allowing users to discover signature dishes from local restaurants and order or save them seamlessly.
 
@@ -6,7 +6,7 @@ The application features a sleek, minimalist aesthetic built around a **Solid Bl
 
 ---
 
-## 🚀 Tech Stack & Architecture
+## Tech Stack & Architecture
 
 - **Frontend Framework:** Flutter `3.35.7` (Stable)
 - **Language:** Dart `3.9.2`
@@ -19,7 +19,7 @@ The application features a sleek, minimalist aesthetic built around a **Solid Bl
 
 ---
 
-## 🛠️ Project Structure
+## Project Structure
 
 ```text
 lib/

@@ -4,7 +4,7 @@ Since the command-line tools are having permission issues, we will set up Fireba
 
 ## Step 1: Go to Firebase Console
 Open this link in your browser:
-👉 **[https://console.firebase.google.com/](https://console.firebase.google.com/)**
+**[https://console.firebase.google.com/](https://console.firebase.google.com/)**
 
 ## Step 2: Create a Project
 1. Click **"Create a project"** (or "Add project").
@@ -16,9 +16,9 @@ Open this link in your browser:
 Once your project is ready, you will see the dashboard.
 
 ### For Android:
-1. Click the **Android icon** (🤖).
+1. Click the **Android icon**.
 2. **Android package name**: `com.example.akalt` (or check `android/app/build.gradle` if you changed it).
-👉 **[lib/firebase_options.dart](file:///c:/Users/vivan/OneDrive/Documents/GameTilt%20result%20page/.vscode/scratch/akalt/lib/firebase_options.dart)**
+**[lib/firebase_options.dart](lib/firebase_options.dart)**
 
 Replace the placeholders (like `'YOUR_WEB_API_KEY'`) with the real values you got from the Firebase Console.
 
