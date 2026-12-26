@@ -1,32 +1,96 @@
-# Akalt 
+# Akalt
 
-Akalt is a premium, video-first food discovery platform designed for the Bahraini market. It reimagines traditional text-heavy menus as an immersive, TikTok-style vertical video feed, allowing users to discover signature dishes from local restaurants and order or save them seamlessly.
+Food discovery for Bahrain. Restaurants post short videos and photos of their
+dishes, people scroll a full-screen feed, and one tap takes them to WhatsApp,
+Talabat or the restaurant's own ordering page.
 
-The application features a sleek, minimalist aesthetic built around a **Solid Black** backdrop and high-contrast **Apple Red** interactive elements.
+Built with Flutter, Riverpod and Firebase.
 
----
+## What it does
 
-## Tech Stack & Architecture
+**For people**
 
-- **Frontend Framework:** Flutter `3.35.7` (Stable)
-- **Language:** Dart `3.9.2`
-- **State Management:** Riverpod (AsyncNotifier & StreamProviders)
-- **Backend Services:** Firebase Suite
-  - **Authentication:** Firebase Auth
-  - **Database:** Cloud Firestore (Optimized for `feedScore` ranking)
-  - **Storage:** Firebase Cloud Storage (`akalt-27d06.firebasestorage.app`)
-- **Video Playback:** Native `video_player` implementation with lifecycle handling.
+- For You feed ranked on the device by engagement, taste, distance and
+  freshness, plus a Following feed
+- Like, save, comment, share, follow, and post videos or up to five photos,
+  including about places that aren't on Akalt yet
+- Explore by area, cuisine or distance, on a list or a map
+- Search dishes, restaurants, areas and tags
+- Restaurant pages with posts, menu, reviews and directions
+- Browse without an account
 
----
+**For restaurants**
 
-## Project Structure
+- A page that goes live once an admin verifies it
+- Posts with optional offers that expire by themselves
+- Menu manager
+- Dashboard with views, page visits, order clicks, saves, busiest hours and
+  best posts
+
+**For admins**
+
+- Approve restaurants or send them back with a note
+- Review reported posts
+
+Akalt sends people to order elsewhere. It does not take orders or payments.
+
+## Run it locally
+
+You need Flutter 3.35 or newer, Node 22 and Java 21. The local emulators keep
+you away from the live Firebase project.
+
+```bash
+flutter pub get
+npm --prefix functions install
+
+# Terminal 1
+firebase emulators:start --only auth,firestore,storage
+
+# Terminal 2: demo restaurants, posts and statistics
+npm --prefix functions run seed
+flutter run --dart-define=EMULATOR_HOST=10.0.2.2
+```
+
+`10.0.2.2` is how the Android emulator reaches your computer. The seed script
+prints the demo logins. Leave out `--dart-define` to use the live project.
+
+Only Android is registered in Firebase so far. For iOS or web, run
+`flutterfire configure` first.
+
+## Test it
+
+```bash
+flutter analyze
+flutter test
+npm --prefix functions run test:rules       # security rules
+npm --prefix functions run test:functions   # clean-up after deletions
+```
+
+## Put it live
+
+See [FIREBASE_SETUP.md](FIREBASE_SETUP.md).
+
+## Where things are
 
 ```text
 lib/
-├── main.dart                 # App initialization & App Check guardrails
-├── models/                   # Immutable data representations (VideoModel, UserModel)
-├── services/                 # Firebase API layer (AuthService, VideoService)
-└── screens/                  # Feature-based UI architecture
-    ├── auth/                 # Login, Verification, and Landing interfaces
-    ├── feed/                 # TikTok-style vertical scrolling feed & video overlay
-    └── upload/               # Media selection and Cloud Storage ingestion
+├── models/      Data read from and written to Firestore
+├── services/    Firebase calls, feed ranking and search
+├── providers/   Riverpod state built on the services
+├── screens/     One folder per area of the app
+├── widgets/     Shared UI, including the feed player
+└── utils/       Formatting, order links and login helpers
+functions/       Push notifications and clean-up after deletions
+firestore.rules  Who can read and write what
+```
+
+| Collection | Contents |
+|---|---|
+| `users/{uid}` | Public profile. Email and push tokens are in `private/account` |
+| `videos/{id}` | Posts, both videos and photos, with `likes` and `comments` below |
+| `restaurants/{ownerUid}` | Restaurant page, with `menu`, `reviews` and daily `stats` below |
+| `reports/{id}` | Reported posts, visible to admins |
+
+## License
+
+MIT

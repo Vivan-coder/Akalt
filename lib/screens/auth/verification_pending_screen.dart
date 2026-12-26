@@ -1,69 +1,64 @@
 import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../models/restaurant_model.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/session.dart';
+import '../business/restaurant_form_screen.dart';
 
-class VerificationPendingScreen extends StatelessWidget {
-  const VerificationPendingScreen({super.key});
+/// Shown to a restaurant until an admin approves its page.
+class VerificationPendingScreen extends ConsumerWidget {
+  final RestaurantModel restaurant;
+
+  const VerificationPendingScreen({super.key, required this.restaurant});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final needsChanges = restaurant.reviewNote.isNotEmpty;
     return Scaffold(
-      backgroundColor: Colors.white,
       body: SafeArea(
         child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32.0),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(32),
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Spacer(),
-                const Icon(
-                  Icons.verified_user_outlined,
-                  size: 100,
+                Icon(
+                  needsChanges ? Icons.edit_note : Icons.verified_user_outlined,
+                  size: 96,
                   color: AppTheme.primaryColor,
                 ),
+                const SizedBox(height: 24),
+                Text(
+                  needsChanges ? 'Changes needed' : 'Verification in progress',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.displaySmall,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  needsChanges
+                      ? restaurant.reviewNote
+                      : 'Thanks for joining Akalt! We are checking the details '
+                            'for ${restaurant.name}. This screen will update '
+                            'as soon as you can start posting.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70, height: 1.5),
+                ),
                 const SizedBox(height: 32),
-                Text(
-                  'Verification in Progress',
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.black,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  "Thanks for joining Akalt! Vivan and the team are currently reviewing your restaurant's details. You'll be notified as soon as you're cleared to start posting.",
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: Colors.grey[700],
-                    height: 1.5,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-                const Spacer(),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.grey[200],
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                ElevatedButton(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          RestaurantFormScreen(restaurant: restaurant),
                     ),
-                    onPressed: () async {
-                      await FirebaseAuth.instance.signOut();
-                      // Navigation handling is done by the auth stream listener in SplashScreen/MainLayout
-                      // But we can pop just in case
-                      if (context.mounted && Navigator.canPop(context)) {
-                        Navigator.pop(context);
-                      }
-                    },
-                    child: const Text('Log Out'),
+                  ),
+                  child: Text(
+                    needsChanges ? 'Update and resubmit' : 'Edit details',
                   ),
                 ),
-                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: () => logOut(context, ref),
+                  child: const Text('Log out'),
+                ),
               ],
             ),
           ),

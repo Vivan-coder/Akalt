@@ -1,535 +1,541 @@
-import 'dart:ui';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_riverpod/legacy.dart';
-import 'package:video_player/video_player.dart';
-import '../../models/video_model.dart';
-import '../../theme/app_theme.dart';
-import '../../models/restaurant_model.dart';
-import '../../screens/profile/restaurant_profile_screen.dart';
-import '../../providers/video_provider.dart';
-import '../../providers/auth_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'comments_sheet.dart';
+import '../../models/restaurant_model.dart';
+import '../../models/user_model.dart';
+import '../../models/video_model.dart';
+import '../../providers/analytics_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/restaurant_provider.dart';
 import '../../providers/user_provider.dart';
+import '../../providers/video_provider.dart';
+import '../../screens/profile/profile_screen.dart';
+import '../../screens/profile/restaurant_profile_screen.dart';
+import '../../services/analytics_service.dart';
+import '../../services/video_service.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/formatting.dart';
+import '../../utils/order_links.dart';
+import '../../utils/session.dart';
+import '../common.dart';
+import '../order_buttons.dart';
+import 'comments_sheet.dart';
+import 'post_media.dart';
+import 'post_menu.dart';
 
-// Local StateProvider for optimistic UI
-final likeStateProvider = StateProvider.family<bool, String>((ref, videoId) {
-  return false; // Initial state will be overridden by watching isLikedProvider
-});
-
-// Provider to check if a video is liked by the current user
-final isLikedProvider = StreamProvider.family<bool, String>((ref, videoId) {
-  final user = ref.watch(currentUserProvider);
-  if (user == null) return Stream.value(false);
-
-  return ref.watch(videoServiceProvider).isLiked(videoId, user.uid);
-});
-
+/// A full-screen post: media, caption, order buttons and engagement actions.
 class VideoPlayerWidget extends ConsumerStatefulWidget {
   final VideoModel video;
 
-  const VideoPlayerWidget({super.key, required this.video});
+  /// True for the page on screen; its neighbours are loaded but silent.
+  final bool isActive;
+  final double bottomInset;
+
+  const VideoPlayerWidget({
+    super.key,
+    required this.video,
+    this.isActive = true,
+    this.bottomInset = 0,
+  });
 
   @override
   ConsumerState<VideoPlayerWidget> createState() => _VideoPlayerWidgetState();
 }
 
-class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget> {
-  late VideoPlayerController _controller;
-  bool _isInitialized = false;
-  bool _hasError = false;
-  String? _errorMessage;
+class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
+    with WidgetsBindingObserver {
+  // Kept because `ref` can't be used in dispose().
+  late final VideoService _videos;
+  late final AnalyticsService _analytics;
+
+  final _watchTime = Stopwatch();
+  Timer? _viewTimer;
+  bool _viewRecorded = false;
+
+  bool _isPausedByUser = false;
+  bool _isCovered = false;
+  bool _isAppVisible = true;
+  bool _showHeart = false;
+
+  // Shown until the server confirms, so taps feel instant.
+  bool? _pendingLike;
+  bool? _pendingSave;
+
+  bool get _isWatching => widget.isActive && !_isCovered && _isAppVisible;
+  bool get _isPlaying => _isWatching && !_isPausedByUser;
 
   @override
   void initState() {
     super.initState();
-    _controller =
-        VideoPlayerController.networkUrl(Uri.parse(widget.video.videoUrl))
-          ..initialize()
-              .then((_) {
-                if (mounted) {
-                  setState(() {
-                    _isInitialized = true;
-                  });
-                  _controller.play();
-                  _controller.setLooping(true);
-                }
-              })
-              .catchError((error) {
-                debugPrint('Video initialization error: $error');
-                if (mounted) {
-                  setState(() {
-                    _hasError = true;
-                    _errorMessage = error.toString();
-                  });
-                }
-              });
+    _videos = ref.read(videoServiceProvider);
+    _analytics = ref.read(analyticsServiceProvider);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Flutter turns tickers off for screens hidden behind another one.
+    _isCovered = !TickerMode.of(context);
+    _syncWatching();
+  }
+
+  @override
+  void didUpdateWidget(VideoPlayerWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive) {
+      _isPausedByUser = false;
+      _flushWatchTime();
+    }
+    _syncWatching();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    setState(() => _isAppVisible = state == AppLifecycleState.resumed);
+    _syncWatching();
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _viewTimer?.cancel();
+    _flushWatchTime();
     super.dispose();
   }
 
-  void _handleLike() async {
-    final user = ref.read(currentUserProvider);
-    if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please login to like videos')),
-      );
-      return;
-    }
+  /// Guests can't write statistics, and people don't count on their own posts.
+  bool get _shouldCount {
+    final userId = ref.read(currentUserIdProvider);
+    return userId != null && userId != widget.video.userId;
+  }
 
-    // Optimistic Update
-    final isLiked = ref.read(likeStateProvider(widget.video.id));
-    ref.read(likeStateProvider(widget.video.id).notifier).state = !isLiked;
+  void _syncWatching() {
+    _isPlaying ? _watchTime.start() : _watchTime.stop();
 
-    try {
-      await ref.read(userServiceProvider).toggleLike(widget.video.id, user.uid);
-    } catch (e) {
-      // Revert on error
-      ref.read(likeStateProvider(widget.video.id).notifier).state = isLiked;
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error: $e')));
-      }
+    // A view counts after two seconds on screen.
+    if (!_isWatching) {
+      _viewTimer?.cancel();
+      _viewTimer = null;
+    } else if (!_viewRecorded && _viewTimer == null) {
+      _viewTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted || !_shouldCount) return;
+        _viewRecorded = true;
+        _videos.recordView(widget.video.id);
+        _analytics.record(widget.video.restaurantId, AnalyticsEvent.view);
+      });
     }
   }
 
-  Future<void> _launchOrderUrl(String url) async {
-    final uri = Uri.parse(url);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-      // Track order click
-      await ref
-          .read(videoServiceProvider)
-          .incrementOrderClicks(widget.video.id, widget.video.restaurantId);
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Could not open link')));
-      }
+  void _flushWatchTime() {
+    final seconds = _watchTime.elapsed.inSeconds;
+    _watchTime
+      ..stop()
+      ..reset();
+    if (_viewRecorded && seconds > 0 && !widget.video.isPhoto) {
+      _videos.recordWatchTime(widget.video.id, seconds);
     }
+  }
+
+  void _togglePause() {
+    setState(() => _isPausedByUser = !_isPausedByUser);
+    _syncWatching();
+  }
+
+  Future<void> _toggleLike(bool isLiked) async {
+    if (_pendingLike != null) return;
+    final user = requireUser(context, ref, 'like posts');
+    if (user == null) return;
+    setState(() => _pendingLike = !isLiked);
+    try {
+      final liked = await _videos.toggleLike(widget.video, user.uid);
+      if (liked) {
+        _analytics.record(widget.video.restaurantId, AnalyticsEvent.like);
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not like this post');
+    } finally {
+      if (mounted) setState(() => _pendingLike = null);
+    }
+  }
+
+  void _doubleTapLike(bool isLiked) {
+    if (ref.read(currentUserIdProvider) != null) {
+      setState(() => _showHeart = true);
+      Timer(const Duration(milliseconds: 700), () {
+        if (mounted) setState(() => _showHeart = false);
+      });
+    }
+    if (!isLiked) _toggleLike(isLiked);
+  }
+
+  Future<void> _toggleSave(bool isSaved) async {
+    if (_pendingSave != null) return;
+    final user = requireUser(context, ref, 'save posts');
+    if (user == null) return;
+    setState(() => _pendingSave = !isSaved);
+    try {
+      final saved = await _videos.toggleSave(widget.video, user.uid);
+      if (saved) {
+        _analytics.record(widget.video.restaurantId, AnalyticsEvent.save);
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not save this post');
+    } finally {
+      if (mounted) setState(() => _pendingSave = null);
+    }
+  }
+
+  void _openComments() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => CommentsSheet(video: widget.video),
+    );
+  }
+
+  Future<void> _share(RestaurantModel? restaurant) async {
+    final video = widget.video;
+    final price = video.price > 0 ? ' (${formatPrice(video.price)})' : '';
+    final links = restaurant == null
+        ? const <OrderLink>[]
+        : orderLinksFor(restaurant);
+    final result = await Share.share(
+      '${video.dishName}$price at ${video.restaurantName}. Found on Akalt.'
+      '${links.isEmpty ? '' : '\n${links.first.uri}'}',
+    );
+    if (result.status == ShareResultStatus.dismissed) return;
+    if (ref.read(currentUserIdProvider) == null) return;
+    await _videos.recordShare(video.id);
+    await _analytics.record(video.restaurantId, AnalyticsEvent.share);
+  }
+
+  void _openRestaurant() {
+    if (widget.video.restaurantId.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            RestaurantProfileScreen(restaurantId: widget.video.restaurantId),
+      ),
+    );
+  }
+
+  void _openAuthor() {
+    if (widget.video.isOfficial) return _openRestaurant();
+    if (requireUser(context, ref, 'view profiles') == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ProfileScreen(userId: widget.video.userId),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    // Watch restaurant data to determine if Order button should be shown
-    final restaurantAsync = ref.watch(
-      restaurantByIdProvider(widget.video.restaurantId),
-    );
+    // Live counts; falls back to the copy the feed was loaded with.
+    final video =
+        ref.watch(videoByIdProvider(widget.video.id)).value ?? widget.video;
+    final restaurant = ref
+        .watch(restaurantByIdProvider(video.restaurantId))
+        .value;
+    final user = ref.watch(userDetailsProvider).value;
 
-    // Sync optimistic state with server state when it arrives
-    ref.listen<AsyncValue<bool>>(isLikedProvider(widget.video.id), (
-      previous,
-      next,
-    ) {
-      next.whenData((liked) {
-        ref.read(likeStateProvider(widget.video.id).notifier).state = liked;
-      });
-    });
+    final serverLiked = user?.likedVideos.contains(video.id) ?? false;
+    final serverSaved = user?.savedVideos.contains(video.id) ?? false;
+    final isLiked = _pendingLike ?? serverLiked;
+    final isSaved = _pendingSave ?? serverSaved;
 
-    // Use local state for UI
-    final isLiked = ref.watch(likeStateProvider(widget.video.id));
-
-    return Stack(
-      children: [
-        // Video Player
-        GestureDetector(
-          onTap: () {
-            if (_controller.value.isPlaying) {
-              _controller.pause();
-            } else {
-              _controller.play();
-            }
-          },
-          child: Container(
-            color: Colors.black,
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          GestureDetector(
+            onTap: video.isPhoto ? null : _togglePause,
+            onDoubleTap: () => _doubleTapLike(isLiked),
+            child: video.isPhoto
+                ? PostPhotos(urls: video.imageUrls)
+                : PostVideo(video: widget.video, isPlaying: _isPlaying),
+          ),
+          const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black45,
+                    Colors.transparent,
+                    Colors.transparent,
+                    Colors.black87,
+                  ],
+                  stops: [0, 0.15, 0.55, 1],
+                ),
+              ),
+            ),
+          ),
+          if (_isPausedByUser)
+            const IgnorePointer(
+              child: Center(
+                child: Icon(Icons.play_arrow, size: 88, color: Colors.white70),
+              ),
+            ),
+          IgnorePointer(
             child: Center(
-              child: _isInitialized
-                  ? AspectRatio(
-                      aspectRatio: _controller.value.aspectRatio,
-                      child: VideoPlayer(_controller),
-                    )
-                  : _hasError
-                  ? Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.error, color: Colors.red, size: 48),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Video Error',
-                          style: Theme.of(
-                            context,
-                          ).textTheme.bodyLarge?.copyWith(color: Colors.white),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.all(8.0),
-                          child: Text(
-                            _errorMessage ?? 'Unknown error',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: Colors.white70),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ],
-                    )
-                  : const CircularProgressIndicator(),
+              child: AnimatedScale(
+                scale: _showHeart ? 1 : 0,
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutBack,
+                child: const Icon(
+                  Icons.favorite,
+                  size: 110,
+                  color: AppTheme.primaryColor,
+                ),
+              ),
             ),
           ),
-        ),
-
-        // Gradient Overlay
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.transparent,
-                  Colors.transparent,
-                  Colors.black.withValues(alpha: 0.2),
-                  Colors.black.withValues(alpha: 0.8),
+          Positioned(
+            left: 16,
+            right: 12,
+            bottom: 16,
+            child: SafeArea(
+              top: false,
+              minimum: EdgeInsets.only(bottom: widget.bottomInset),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(child: _buildInfo(context, video, restaurant)),
+                  const SizedBox(width: 12),
+                  _buildActions(video, restaurant, user, isLiked, isSaved),
                 ],
-                stops: const [0.0, 0.6, 0.8, 1.0],
               ),
             ),
           ),
-        ),
+        ],
+      ),
+    );
+  }
 
-        // Buttons (Foldable Safe)
-        Align(
-          alignment: Alignment.bottomCenter,
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 120, left: 16, right: 16),
-              child: restaurantAsync.when(
-                data: (restaurant) {
-                  if (restaurant == null) return const SizedBox.shrink();
-
-                  final buttons = <Widget>[];
-
-                  // Order Now Button
-                  if (widget.video.price > 0 &&
-                      restaurant.orderLink != null &&
-                      restaurant.orderLink!.isNotEmpty) {
-                    buttons.add(
-                      _buildGlassButton(
-                        icon: Icons.shopping_bag_outlined,
-                        label: 'Order Now',
-                        onTap: () => _launchOrderUrl(restaurant.orderLink!),
-                        glowColor: AppTheme.primaryColor,
-                      ),
-                    );
-                  }
-
-                  // WhatsApp Button
-                  if (restaurant.referralLinks.containsKey('whatsapp') &&
-                      restaurant.referralLinks['whatsapp']!.isNotEmpty) {
-                    buttons.add(
-                      _buildGlassButton(
-                        icon: Icons.chat,
-                        label: 'WhatsApp',
-                        onTap: () => _launchOrderUrl(
-                          restaurant.referralLinks['whatsapp']!,
-                        ),
-                      ),
-                    );
-                  }
-
-                  // Talabat Button
-                  if (restaurant.referralLinks.containsKey('talabat') &&
-                      restaurant.referralLinks['talabat']!.isNotEmpty) {
-                    buttons.add(
-                      _buildGlassButton(
-                        icon: Icons.delivery_dining,
-                        label: 'Talabat',
-                        onTap: () => _launchOrderUrl(
-                          restaurant.referralLinks['talabat']!,
-                        ),
-                      ),
-                    );
-                  }
-
-                  if (buttons.isEmpty) return const SizedBox.shrink();
-
-                  return Wrap(
-                    spacing: 8.0,
-                    runSpacing: 8.0,
-                    alignment: WrapAlignment.center,
-                    children: buttons,
-                  );
-                },
-                loading: () => const SizedBox.shrink(),
-                error: (_, __) => const SizedBox.shrink(),
-              ),
-            ),
-          ),
-        ),
-
-        // Right Side Actions (Premium Look)
-        Positioned(
-          right: 16,
-          bottom: 220, // Moved up to clear buttons
-          child: Column(
+  Widget _buildInfo(
+    BuildContext context,
+    VideoModel video,
+    RestaurantModel? restaurant,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          onTap: _openRestaurant,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              ClipOval(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                  child: Container(
-                    padding: const EdgeInsets.all(
-                      2,
-                    ), // Optional: border thickness
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.white.withValues(alpha: 0.1),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.2),
-                      ),
-                    ),
-                    child: const CircleAvatar(
-                      radius: 24,
-                      backgroundImage: NetworkImage(
-                        'https://via.placeholder.com/150',
-                      ),
-                      backgroundColor: Colors.transparent,
-                    ),
+              Flexible(
+                child: Text(
+                  video.restaurantName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
-              _buildAction(
-                context,
-                isLiked ? Icons.favorite : Icons.favorite_border,
-                '${widget.video.likes}',
-                color: isLiked ? Colors.red : Colors.white,
-                onTap: _handleLike,
-              ),
-              const SizedBox(height: 20),
-              _buildAction(
-                context,
-                Icons.comment_rounded,
-                '${widget.video.comments}',
-                onTap: () {
-                  showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (context) =>
-                        CommentsSheet(videoId: widget.video.id),
-                  );
-                },
-              ),
-              const SizedBox(height: 20),
-              _buildAction(
-                context,
-                Icons.share_rounded,
-                'Share',
-                onTap: () {
-                  Share.share(
-                    'Check out this delicious food! https://akalt.app/video/${widget.video.id}',
-                  );
-                  ref
-                      .read(videoServiceProvider)
-                      .incrementShareCount(widget.video.id);
-                },
-              ),
-              // Removed old Order button
+              if (restaurant?.isVerified ?? false) ...[
+                const SizedBox(width: 6),
+                const Icon(
+                  Icons.verified,
+                  color: AppTheme.primaryColor,
+                  size: 16,
+                ),
+              ],
             ],
           ),
         ),
-
-        // Bottom Info
-        Positioned(
-          left: 16,
-          bottom: 220, // Moved up to clear buttons
-          right: 80,
-          child: GestureDetector(
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (context) => RestaurantProfileScreen(
-                    restaurant: RestaurantModel(
-                      id: widget.video.restaurantId,
-                      name: widget.video.restaurantName,
-                      cuisine: 'Cuisine', // Placeholder
-                      rating: 4.5, // Placeholder
-                      imageUrl:
-                          'https://via.placeholder.com/150', // Placeholder
-                      address: 'Address', // Placeholder
-                      distance: 1.2, // Placeholder
-                      latitude: 0,
-                      longitude: 0,
-                      followersCount: 0,
-                      totalOrderClicks: 0,
-                    ),
-                  ),
-                ),
-              );
-            },
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+        if (!video.isOfficial)
+          GestureDetector(
+            onTap: _openAuthor,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                'Posted by @${video.username}',
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+            ),
+          ),
+        const SizedBox(height: 6),
+        Text(
+          video.dishName,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 15),
+        ),
+        if (video.tags.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              video.tags.map((tag) => '#$tag').join(' '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ),
+        if (video.hasActiveOffer())
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Text(
-                      widget.video.restaurantName,
-                      style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                    ),
-                    const SizedBox(width: 8),
-                    restaurantAsync.when(
-                      data: (restaurant) =>
-                          (restaurant != null && restaurant.isVerified)
-                          ? const Icon(
-                              Icons.verified,
-                              color: AppTheme.primaryColor,
-                              size: 16,
-                            )
-                          : const SizedBox.shrink(),
-                      loading: () => const SizedBox.shrink(),
-                      error: (_, __) => const SizedBox.shrink(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  widget.video.dishName,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.9),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.2),
-                    ),
-                  ),
+                const OfferBadge(),
+                const SizedBox(width: 8),
+                Expanded(
                   child: Text(
-                    '${widget.video.price.toStringAsFixed(3)} BHD',
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: AppTheme.primaryColor,
-                      fontWeight: FontWeight.bold,
+                    video.offerEndsAt == null
+                        ? video.offerText
+                        : '${video.offerText} '
+                              '(until ${formatDay(video.offerEndsAt!.toLocal())})',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppTheme.secondaryColor,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
               ],
             ),
           ),
-        ),
+        if (video.price > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              formatPrice(video.price),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        if (restaurant != null) ...[
+          const SizedBox(height: 10),
+          OrderButtons(restaurant: restaurant, video: video),
+        ],
       ],
     );
   }
 
-  Widget _buildGlassButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color? glowColor,
-  }) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: glowColor != null
-            ? [
-                BoxShadow(
-                  color: glowColor.withValues(alpha: 0.4),
-                  blurRadius: 15,
-                  spreadRadius: 2,
-                ),
-              ]
-            : null,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-          child: Material(
-            color: Colors.white.withValues(alpha: 0.1),
-            child: InkWell(
-              onTap: onTap,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.2),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, color: Colors.white, size: 20),
-                    const SizedBox(width: 8),
-                    Text(
-                      label,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+  Widget _buildActions(
+    VideoModel video,
+    RestaurantModel? restaurant,
+    UserModel? user,
+    bool isLiked,
+    bool isSaved,
+  ) {
+    final isMuted = ref.watch(isMutedProvider);
+    final author = video.isOfficial || user == null
+        ? null
+        : ref.watch(userByIdProvider(video.userId)).value;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          label: 'Open profile',
+          child: GestureDetector(
+            onTap: _openAuthor,
+            child: Avatar(
+              url: video.isOfficial ? restaurant?.imageUrl : author?.photoUrl,
+              name: video.isOfficial ? video.restaurantName : video.username,
+              radius: 22,
             ),
           ),
         ),
-      ),
+        const SizedBox(height: 12),
+        _ActionButton(
+          icon: isLiked ? Icons.favorite : Icons.favorite_border,
+          color: isLiked ? AppTheme.primaryColor : Colors.white,
+          label: formatCount(video.likes),
+          tooltip: isLiked ? 'Unlike' : 'Like',
+          onTap: () => _toggleLike(isLiked),
+        ),
+        _ActionButton(
+          icon: Icons.comment_rounded,
+          label: formatCount(video.comments),
+          tooltip: 'Comments',
+          onTap: _openComments,
+        ),
+        _ActionButton(
+          icon: isSaved ? Icons.bookmark : Icons.bookmark_border,
+          color: isSaved ? AppTheme.secondaryColor : Colors.white,
+          label: formatCount(video.saves),
+          tooltip: isSaved ? 'Remove from saved' : 'Save',
+          onTap: () => _toggleSave(isSaved),
+        ),
+        _ActionButton(
+          icon: Icons.share_rounded,
+          label: formatCount(video.shares),
+          tooltip: 'Share',
+          onTap: () => _share(restaurant),
+        ),
+        if (!video.isPhoto)
+          _ActionButton(
+            icon: isMuted ? Icons.volume_off : Icons.volume_up,
+            tooltip: isMuted ? 'Turn sound on' : 'Turn sound off',
+            onTap: () => ref.read(isMutedProvider.notifier).toggle(),
+          ),
+        _ActionButton(
+          icon: Icons.more_horiz,
+          tooltip: 'More',
+          onTap: () => showPostMenu(context, ref, video),
+        ),
+      ],
     );
   }
+}
 
-  Widget _buildAction(
-    BuildContext context,
-    IconData icon,
-    String label, {
-    Color color = Colors.white,
-    VoidCallback? onTap,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.3),
-              shape: BoxShape.circle,
+class _ActionButton extends StatelessWidget {
+  final IconData icon;
+  final String? label;
+  final String tooltip;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ActionButton({
+    required this.icon,
+    this.label,
+    required this.tooltip,
+    this.color = Colors.white,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        IconButton(
+          onPressed: onTap,
+          tooltip: tooltip,
+          icon: Icon(icon, color: color, size: 28),
+        ),
+        if (label != null)
+          Transform.translate(
+            offset: const Offset(0, -6),
+            child: Text(
+              label!,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            child: Icon(icon, color: color, size: 28),
           ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }

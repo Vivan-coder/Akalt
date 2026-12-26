@@ -1,11 +1,11 @@
 {
-    "name": "akalt",
-    "short_name": "akalt",
+    "name": "Akalt",
+    "short_name": "Akalt",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#121212",
+    "theme_color": "#121212",
+    "description": "Discover food in Bahrain through short videos and photos.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

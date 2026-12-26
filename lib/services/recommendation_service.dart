@@ -1,106 +1,84 @@
-import '../models/video_model.dart';
-import '../models/user_model.dart';
+import 'dart:math';
+import 'package:latlong2/latlong.dart';
 import '../models/restaurant_model.dart';
+import '../models/user_model.dart';
+import '../models/video_model.dart';
+import 'location_service.dart';
 
+/// Ranks the feed on the device. Scores are worked out when the feed is
+/// shown, so old posts keep fading and nobody can write themselves a score.
 class RecommendationService {
-  /// Calculates the FeedScore for a video based on user preferences and restaurant data.
   double calculateFeedScore({
     required VideoModel video,
-    required UserModel user,
-    required RestaurantModel restaurant,
+    UserModel? user,
+    RestaurantModel? restaurant,
+    LatLng? location,
+    DateTime? now,
   }) {
-    double score = 0.0;
+    // Engagement, weighted by how much intent each action shows. The log
+    // keeps one viral post from burying everything else.
+    final engagement =
+        video.likes * 2 +
+        video.shares * 3 +
+        video.comments * 4 +
+        video.saves * 5 +
+        video.orderClicks * 10;
+    var score = 20 * log(1 + max(0, engagement)) / ln10;
 
-    // 1. Engagement Metrics
-    score += (video.likes * 2);
-    score +=
-        (video.shares *
-        3); // Using shares as proxy for saves if saves not in video model yet, or add saves
-    score += (video.comments * 4);
-    score += (video.orderClicks * 5);
-    score += (video.avgWatchTime * 3);
-    score += (restaurant.followersCount * 1.5);
+    // Watch time: up to 15 points for holding attention for 30 seconds.
+    score += min(video.averageWatchSeconds, 30) / 2;
 
-    // 2. Freshness Boost
-    final hoursSinceUpload = DateTime.now().difference(video.createdAt).inHours;
-    if (hoursSinceUpload < 24) {
-      score += 50;
-    } else if (hoursSinceUpload < 72) {
-      score += 20;
+    if (video.hasActiveOffer(now)) score += 5;
+    if (restaurant != null && restaurant.isVerified && video.isOfficial) {
+      score += 5;
     }
 
-    // 3. Personalization Boost
-    // Tag match
-    bool hasTagMatch = false;
-    for (final tag in video.tags) {
-      if (user.favoriteTags.contains(tag)) {
-        hasTagMatch = true;
-        break;
-      }
-    }
-    if (hasTagMatch) {
-      score += 30;
-    }
-
-    // Previously saved similar food (Tag match in saved videos)
-    // This is a simplified check. Ideally, we'd check tags of saved videos.
-    // For MVP, we'll assume if the user has saved videos with same tags, it's a match.
-    // Since we don't have the full list of saved videos objects here, we rely on favoriteTags
-    // which should ideally be updated when a user saves a video.
-    // Alternatively, if we had the list of saved video IDs, we could check if this video is saved.
-    if (user.savedVideos.contains(video.id)) {
-      // If already saved, maybe boost less or more?
-      // The prompt says "Previously saved similar food: +40".
-      // We'll assume favoriteTags captures "similar food" interest.
-      // Let's add an extra boost if the user has saved *this* restaurant's videos before.
-      // But we don't have that data easily.
-      // We will stick to the tag match for now as the primary interest signal.
-      // If we want to be strict about "Previously saved similar food", we'd need to look at tags of saved videos.
-      // Let's assume favoriteTags are derived from saved videos.
-      if (hasTagMatch) {
-        score += 40; // Cumulative with the previous 30? Or instead?
-        // Prompt: "Tag match: +30", "Previously saved similar food: +40".
-        // Let's treat them as additive for now if we can distinguish.
-        // Since we are using favoriteTags for both, let's just ensure we give enough weight.
+    if (user != null) {
+      final matches = video.tags.where(user.favoriteTags.contains).length;
+      score += min(matches, 3) * 8;
+      if (user.following.contains(video.restaurantId) ||
+          user.following.contains(video.userId)) {
+        score += 20;
       }
     }
 
-    // 4. Location Boost
-    // Simple string match for MVP "lat,lng" or city name
-    if (user.location.isNotEmpty &&
-        video.location.isNotEmpty &&
-        user.location == video.location) {
-      score += 30;
+    if (location != null && restaurant != null && restaurant.hasLocation) {
+      final km = distanceInKm(
+        location,
+        LatLng(restaurant.latitude, restaurant.longitude),
+      );
+      score += max(0, 15 - km);
     }
 
-    return score;
+    // New posts start 40 points up and lose half of that every 24 hours.
+    final hours = max(
+      0,
+      (now ?? DateTime.now()).difference(video.createdAt).inHours,
+    );
+    return score + 40 * pow(0.5, hours / 24);
   }
 
-  /// Sorts a list of videos based on FeedScore for a specific user.
   List<VideoModel> getRecommendedVideos({
     required List<VideoModel> videos,
-    required UserModel user,
-    required List<RestaurantModel> restaurants,
+    UserModel? user,
+    List<RestaurantModel> restaurants = const [],
+    LatLng? location,
+    DateTime? now,
   }) {
-    // Create a map for quick restaurant lookup
-    final restaurantMap = {for (var r in restaurants) r.id: r};
-
-    // Calculate scores
-    final scoredVideos = videos.map((video) {
-      final restaurant = restaurantMap[video.restaurantId];
-      if (restaurant == null) return MapEntry(video, 0.0);
-
-      final score = calculateFeedScore(
-        video: video,
-        user: user,
-        restaurant: restaurant,
-      );
-      return MapEntry(video, score);
-    }).toList();
-
-    // Sort by score descending
-    scoredVideos.sort((a, b) => b.value.compareTo(a.value));
-
-    return scoredVideos.map((e) => e.key).toList();
+    final byId = {for (final r in restaurants) r.id: r};
+    final scored = [
+      for (final video in videos)
+        (
+          video,
+          calculateFeedScore(
+            video: video,
+            user: user,
+            restaurant: byId[video.restaurantId],
+            location: location,
+            now: now,
+          ),
+        ),
+    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    return [for (final (video, _) in scored) video];
   }
 }

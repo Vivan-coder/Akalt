@@ -1,67 +1,70 @@
+/// Public profile, readable by every signed-in user. Email and push tokens
+/// live in `users/{uid}/private/account` so other accounts can't read them.
 class UserModel {
   final String uid;
-  final String email;
   final String username;
   final String? photoUrl;
+  final String bio;
   final List<String> following;
   final List<String> followers;
   final List<String> favoriteTags;
-  final List<String> watchHistory;
   final List<String> savedVideos;
   final List<String> likedVideos;
-  final String location; // "lat,lng"
+  final List<String> blockedUsers;
   final String role; // 'user' or 'business'
-  final String? fcmToken;
+  final bool isAdmin;
 
-  UserModel({
+  const UserModel({
     required this.uid,
-    required this.email,
     required this.username,
     this.photoUrl,
+    this.bio = '',
     this.following = const [],
     this.followers = const [],
     this.favoriteTags = const [],
-    this.watchHistory = const [],
     this.savedVideos = const [],
     this.likedVideos = const [],
-    this.location = '',
+    this.blockedUsers = const [],
     this.role = 'user',
-    this.fcmToken,
+    this.isAdmin = false,
   });
 
+  bool get isBusiness => role == 'business';
+
+  /// `isAdmin` is left out on purpose: the security rules reject any client
+  /// that tries to write it.
   Map<String, dynamic> toMap() {
     return {
       'uid': uid,
-      'email': email,
       'username': username,
       'photoUrl': photoUrl,
+      'bio': bio,
       'following': following,
       'followers': followers,
       'favoriteTags': favoriteTags,
-      'watchHistory': watchHistory,
       'savedVideos': savedVideos,
       'likedVideos': likedVideos,
-      'location': location,
+      'blockedUsers': blockedUsers,
       'role': role,
-      'fcmToken': fcmToken,
     };
   }
 
   factory UserModel.fromMap(Map<String, dynamic> map) {
+    List<String> strings(String key) => List<String>.from(map[key] ?? []);
+
     return UserModel(
       uid: map['uid'] ?? '',
-      email: map['email'] ?? '',
       username: map['username'] ?? '',
       photoUrl: map['photoUrl'],
-      following: List<String>.from(map['following'] ?? []),
-      followers: List<String>.from(map['followers'] ?? []),
-      favoriteTags: List<String>.from(map['favoriteTags'] ?? []),
-      watchHistory: List<String>.from(map['watchHistory'] ?? []),
-      savedVideos: List<String>.from(map['savedVideos'] ?? []),
-      likedVideos: List<String>.from(map['likedVideos'] ?? []),
-      location: map['location'] ?? '',
+      bio: map['bio'] ?? '',
+      following: strings('following'),
+      followers: strings('followers'),
+      favoriteTags: strings('favoriteTags'),
+      savedVideos: strings('savedVideos'),
+      likedVideos: strings('likedVideos'),
+      blockedUsers: strings('blockedUsers'),
       role: map['role'] ?? 'user',
-      fcmToken: map['fcmToken'],
+      isAdmin: map['isAdmin'] == true,
     );
   }
 }

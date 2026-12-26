@@ -1,216 +1,244 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/comment_model.dart';
-import '../../providers/video_provider.dart';
+import '../../models/video_model.dart';
 import '../../providers/auth_provider.dart';
-import '../../theme/app_theme.dart';
+import '../../providers/video_provider.dart';
 import '../../screens/profile/profile_screen.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/formatting.dart';
+import '../../utils/session.dart';
+import '../common.dart';
 
 class CommentsSheet extends ConsumerStatefulWidget {
-  final String videoId;
+  final VideoModel video;
 
-  const CommentsSheet({super.key, required this.videoId});
+  const CommentsSheet({super.key, required this.video});
 
   @override
   ConsumerState<CommentsSheet> createState() => _CommentsSheetState();
 }
 
 class _CommentsSheetState extends ConsumerState<CommentsSheet> {
-  final TextEditingController _commentController = TextEditingController();
+  final _controller = TextEditingController();
   bool _isPosting = false;
+  String? _error;
 
   @override
   void dispose() {
-    _commentController.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
-  Future<void> _postComment() async {
-    final text = _commentController.text.trim();
-    if (text.isEmpty) return;
-
-    final user = ref.read(currentUserProvider);
-    if (user == null) return;
-
+  Future<void> _post() async {
+    final text = _controller.text.trim();
+    final user = ref.read(userDetailsProvider).value;
+    if (text.isEmpty || user == null) return;
     setState(() {
       _isPosting = true;
+      _error = null;
     });
-
     try {
       await ref
           .read(videoServiceProvider)
           .addComment(
-            widget.videoId,
-            text,
-            user.uid,
-            user.displayName ?? 'User',
-            user.photoURL,
+            videoId: widget.video.id,
+            text: text,
+            userId: user.uid,
+            username: user.username,
+            photoUrl: user.photoUrl,
           );
-      _commentController.clear();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to post comment: $e')));
-      }
+      _controller.clear();
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not post your comment');
     } finally {
-      if (mounted) {
-        setState(() {
-          _isPosting = false;
-        });
-      }
+      if (mounted) setState(() => _isPosting = false);
+    }
+  }
+
+  Future<void> _delete(CommentModel comment) async {
+    final videos = ref.read(videoServiceProvider);
+    final isConfirmed = await confirm(
+      context,
+      title: 'Delete this comment?',
+      message: comment.text,
+      action: 'Delete',
+    );
+    if (!isConfirmed) return;
+    try {
+      await videos.deleteComment(widget.video.id, comment.id);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not delete the comment');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final commentsStream = ref
-        .watch(videoServiceProvider)
-        .getComments(widget.videoId);
+    final commentsAsync = ref.watch(commentsProvider(widget.video.id));
+    final user = ref.watch(userDetailsProvider).value;
+    final canModerate =
+        user != null && (user.isAdmin || user.uid == widget.video.userId);
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.7,
-      decoration: const BoxDecoration(
-        color: AppTheme.backgroundColor,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      child: Column(
-        children: [
-          // Handle
-          Center(
-            child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 12),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[600],
-                borderRadius: BorderRadius.circular(2),
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: Container(
+        height: MediaQuery.sizeOf(context).height * 0.6,
+        decoration: const BoxDecoration(
+          color: AppTheme.backgroundColor,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Container(
+                margin: const EdgeInsets.symmetric(vertical: 12),
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.grey[600],
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-            ),
-          ),
-          const Text(
-            'Comments',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const Divider(color: Colors.grey),
-
-          // Comments List
-          Expanded(
-            child: StreamBuilder<List<CommentModel>>(
-              stream: commentsStream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Center(child: Text('Error: ${snapshot.error}'));
-                }
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final comments = snapshot.data ?? [];
-                if (comments.isEmpty) {
-                  return const Center(
-                    child: Text(
-                      'No comments yet. Be the first!',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  );
-                }
-                return ListView.builder(
-                  itemCount: comments.length,
-                  padding: const EdgeInsets.all(16),
-                  itemBuilder: (context, index) {
-                    final comment = comments[index];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          CircleAvatar(
-                            radius: 16,
-                            backgroundImage: comment.userPhotoUrl != null
-                                ? NetworkImage(comment.userPhotoUrl!)
-                                : const NetworkImage(
-                                    'https://via.placeholder.com/150',
-                                  ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                GestureDetector(
-                                  onTap: () {
-                                    // Navigate to user profile
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (context) => ProfileScreen(
-                                          userId: comment.userId,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                  child: Text(
-                                    comment.username,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.grey,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(comment.text),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+              const Text(
+                'Comments',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              const Divider(),
+              Expanded(
+                child: commentsAsync.when(
+                  data: (all) {
+                    final comments = [
+                      for (final comment in all)
+                        if (!(user?.blockedUsers.contains(comment.userId) ??
+                            false))
+                          comment,
+                    ];
+                    if (comments.isEmpty) {
+                      return const EmptyState(
+                        icon: Icons.chat_bubble_outline,
+                        title: 'No comments yet',
+                        message: 'Be the first to say something.',
+                      );
+                    }
+                    return ListView.builder(
+                      itemCount: comments.length,
+                      itemBuilder: (context, index) {
+                        final comment = comments[index];
+                        return _CommentTile(
+                          comment: comment,
+                          canOpenProfile: user != null,
+                          onDelete: canModerate || comment.userId == user?.uid
+                              ? () => _delete(comment)
+                              : null,
+                        );
+                      },
                     );
                   },
-                );
-              },
-            ),
-          ),
-
-          // Input Field
-          Container(
-            padding: EdgeInsets.only(
-              left: 16,
-              right: 16,
-              top: 8,
-              bottom: MediaQuery.of(context).viewInsets.bottom + 8,
-            ),
-            decoration: const BoxDecoration(
-              border: Border(top: BorderSide(color: Colors.grey, width: 0.5)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _commentController,
-                    decoration: const InputDecoration(
-                      hintText: 'Add a comment...',
-                      border: InputBorder.none,
-                    ),
-                    minLines: 1,
-                    maxLines: 3,
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (_, _) => EmptyState.error(
+                    onAction: () =>
+                        ref.invalidate(commentsProvider(widget.video.id)),
                   ),
                 ),
-                IconButton(
-                  icon: _isPosting
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.send, color: AppTheme.primaryColor),
-                  onPressed: _isPosting ? null : _postComment,
+              ),
+              if (_error != null)
+                Text(
+                  _error!,
+                  style: const TextStyle(color: AppTheme.errorColor),
                 ),
-              ],
-            ),
+              if (user == null)
+                TextButton(
+                  onPressed: () => goToLogin(context),
+                  child: const Text('Log in to comment'),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _controller,
+                          minLines: 1,
+                          maxLines: 3,
+                          maxLength: 500,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: const InputDecoration(
+                            hintText: 'Add a comment...',
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Post comment',
+                        onPressed: _isPosting ? null : _post,
+                        icon: _isPosting
+                            ? const SizedBox.square(
+                                dimension: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.send,
+                                color: AppTheme.primaryColor,
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ),
-        ],
+        ),
       ),
+    );
+  }
+}
+
+class _CommentTile extends StatelessWidget {
+  final CommentModel comment;
+  final bool canOpenProfile;
+  final VoidCallback? onDelete;
+
+  const _CommentTile({
+    required this.comment,
+    required this.canOpenProfile,
+    this.onDelete,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Avatar(
+        url: comment.userPhotoUrl,
+        name: comment.username,
+        radius: 18,
+      ),
+      title: Text(
+        '${comment.username}  ${timeAgo(comment.createdAt)}',
+        style: const TextStyle(fontSize: 12, color: Colors.white60),
+      ),
+      subtitle: Text(
+        comment.text,
+        style: const TextStyle(color: Colors.white, fontSize: 14),
+      ),
+      onTap: canOpenProfile
+          ? () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ProfileScreen(userId: comment.userId),
+              ),
+            )
+          : null,
+      trailing: onDelete == null
+          ? null
+          : IconButton(
+              tooltip: 'Delete comment',
+              icon: const Icon(Icons.delete_outline, size: 20),
+              onPressed: onDelete,
+            ),
     );
   }
 }

@@ -6,18 +6,14 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
   return NotificationService();
 });
 
-// Provider to manage initialization
-final notificationProvider = Provider<void>((ref) {
-  final notificationService = ref.watch(notificationServiceProvider);
-  final user = ref.watch(currentUserProvider);
-
-  // Initialize listeners
-  notificationService.initialize();
-
-  // Request permission and save token when user logs in
-  if (user != null) {
-    notificationService.requestPermission().then((_) {
-      notificationService.saveTokenToUser(user.uid);
-    });
-  }
+/// Registers this device for push while someone is signed in.
+final notificationRegistrationProvider = Provider<void>((ref) {
+  final userId = ref.watch(currentUserIdProvider);
+  if (userId == null) return;
+  final service = ref.watch(notificationServiceProvider);
+  service.register(userId);
+  final refreshes = service.tokenRefreshes.listen(
+    (token) => service.saveToken(userId, token),
+  );
+  ref.onDispose(refreshes.cancel);
 });

@@ -2,70 +2,266 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Helpers
+
     function isSignedIn() { return request.auth != null; }
     function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
     function isAdmin() {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true;
+      return isSignedIn() && exists(userPath(request.auth.uid))
+        && get(userPath(request.auth.uid)).data.get('isAdmin', false) == true;
     }
-    // Fields any signed-in user may change (engagement counters / follow lists)
-    function onlyChanges(fields) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
     }
+    function delta(field) {
+      return request.resource.data.get(field, 0) - resource.data.get(field, 0);
+    }
+    function isText(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    // Users. The document is a public profile; email and push tokens are in
+    // `private/account`. Only the Firebase console or an Admin SDK can grant
+    // `isAdmin`.
 
     match /users/{userId} {
       allow read: if isSignedIn();
-      allow create: if isOwner(userId) || isAdmin();
-      allow update: if isOwner(userId) || isAdmin()
-        // follow/unfollow updates the other user's followers list
-        || (isSignedIn() && onlyChanges(['followers']));
-      allow delete: if isAdmin();
+      allow create: if isOwner(userId)
+        && !request.resource.data.keys().hasAny(['isAdmin', 'email', 'fcmToken'])
+        && request.resource.data.followers == []
+        && validProfile();
+      allow update: if (isOwner(userId)
+          && !changed().hasAny(['isAdmin', 'followers', 'uid'])
+          && validProfile())
+        || (isSignedIn() && changesOwnFollow());
+      allow delete: if isOwner(userId) || isAdmin();
+
+      function validProfile() {
+        return request.resource.data.role in ['user', 'business']
+          && isText(request.resource.data.username, 80)
+          && request.resource.data.username.size() > 0
+          && isText(request.resource.data.get('bio', ''), 150);
+      }
+      // Others may only add or remove themselves as a follower.
+      function changesOwnFollow() {
+        let before = resource.data.get('followers', []).toSet();
+        let after = request.resource.data.followers.toSet();
+        return changed().hasOnly(['followers'])
+          && after.difference(before).union(before.difference(after))
+               .hasOnly([request.auth.uid]);
+      }
+
+      match /private/{docId} {
+        allow read, write: if isOwner(userId);
+      }
     }
+
+    // Posts
 
     match /videos/{videoId} {
       allow read: if true;
-      // Any signed-in account can post, but only as themselves
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if isAdmin()
-        || (isSignedIn() && resource.data.userId == request.auth.uid)
-        || (isSignedIn() && onlyChanges(
-              ['likes', 'saves', 'comments', 'shares', 'orderClicks', 'views', 'feedScore']));
-      allow delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() && validNewPost();
+      allow update: if isSignedIn() && (
+        (resource.data.userId == request.auth.uid && validEdit())
+        || changesLike() || changesSave() || changesComments()
+        || addsOne('shares') || addsOne('views') || addsOne('orderClicks')
+        || addsWatchTime());
+      allow delete: if isAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
 
-      match /likes/{likeId} {
-        allow read: if isSignedIn();
-        allow create, delete: if isOwner(likeId);
+      function validContent() {
+        let data = request.resource.data;
+        return isText(data.dishName, 300) && data.dishName.size() > 0
+          && data.price is number && data.price >= 0
+          && isText(data.offerText, 80)
+          // Only the restaurant itself can advertise an offer.
+          && (data.offerText == '' || data.restaurantId == data.userId);
       }
+      function validNewPost() {
+        let data = request.resource.data;
+        return data.userId == request.auth.uid
+          && data.mediaType in ['video', 'photo']
+          && data.likes == 0 && data.comments == 0 && data.shares == 0
+          && data.saves == 0 && data.orderClicks == 0 && data.views == 0
+          && data.watchSeconds == 0
+          && isText(data.restaurantName, 60)
+          && data.tags.size() <= 10 && data.imageUrls.size() <= 5
+          && validContent()
+          // Posting as a restaurant requires a verified page.
+          && (data.restaurantId != request.auth.uid
+            || get(/databases/$(database)/documents/restaurants/$(request.auth.uid))
+                 .data.isVerified == true);
+      }
+      function validEdit() {
+        return changed().hasOnly(['dishName', 'price', 'offerText', 'offerEndsAt'])
+          && validContent();
+      }
+      function addsOne(field) {
+        return changed().hasOnly([field]) && delta(field) == 1;
+      }
+      function addsWatchTime() {
+        return changed().hasOnly(['watchSeconds'])
+          && delta('watchSeconds') > 0 && delta('watchSeconds') <= 120;
+      }
+      function changesSave() {
+        return changed().hasOnly(['saves']) && delta('saves') in [1, -1];
+      }
+      function changesComments() {
+        return changed().hasOnly(['comments']) && delta('comments') in [1, -1];
+      }
+      // The count has to move together with the caller's own like.
+      function changesLike() {
+        let like = /databases/$(database)/documents/videos/$(videoId)/likes/$(request.auth.uid);
+        return changed().hasOnly(['likes'])
+          && ((delta('likes') == 1 && !exists(like) && existsAfter(like))
+            || (delta('likes') == -1 && exists(like) && !existsAfter(like)));
+      }
+      function countAfterMinusBefore(field) {
+        let video = /databases/$(database)/documents/videos/$(videoId);
+        return getAfter(video).data[field] - get(video).data[field];
+      }
+
+      match /likes/{userId} {
+        allow read: if isSignedIn();
+        allow create: if isOwner(userId) && countAfterMinusBefore('likes') == 1;
+        allow delete: if isOwner(userId) && countAfterMinusBefore('likes') == -1;
+      }
+
       match /comments/{commentId} {
         allow read: if true;
-        allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-        allow delete: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+        allow create: if isSignedIn()
+          && request.resource.data.userId == request.auth.uid
+          && isText(request.resource.data.text, 500)
+          && request.resource.data.text.size() > 0
+          && countAfterMinusBefore('comments') == 1;
+        allow delete: if isAdmin() || (isSignedIn() && (
+          resource.data.userId == request.auth.uid
+          || get(/databases/$(database)/documents/videos/$(videoId)).data.userId
+               == request.auth.uid));
       }
     }
+
+    // Restaurants. The document id is the owner's user id.
 
     match /restaurants/{restaurantId} {
       allow read: if true;
-      allow create: if isAdmin() || isOwner(restaurantId);
-      allow update: if isAdmin() || isOwner(restaurantId)
-        || (isSignedIn() && onlyChanges(['totalOrderClicks']));
-      allow delete: if isAdmin();
+      allow create: if isOwner(restaurantId) && validPage()
+        && request.resource.data.isVerified == false
+        && request.resource.data.followersCount == 0
+        && request.resource.data.totalOrderClicks == 0
+        && request.resource.data.ratingSum == 0
+        && request.resource.data.ratingCount == 0;
+      allow update: if isAdmin()
+        || (isOwner(restaurantId) && ownerEdit())
+        || (isSignedIn() && (changesFollow() || changesRating()
+          || (changed().hasOnly(['totalOrderClicks'])
+            && delta('totalOrderClicks') == 1)));
+      allow delete: if isOwner(restaurantId) || isAdmin();
 
-      match /branches/{branchId} {
+      function validPage() {
+        let data = request.resource.data;
+        return isText(data.name, 60) && data.name.size() > 0
+          && isText(data.cuisine, 40) && isText(data.bio, 200)
+          && isText(data.address, 200) && data.tags.size() <= 10;
+      }
+      function ownerEdit() {
+        return validPage()
+          && !changed().hasAny(['isVerified', 'followersCount',
+            'totalOrderClicks', 'ratingSum', 'ratingCount'])
+          // Owners can clear the admin's note (resubmitting) but not write one.
+          && (request.resource.data.get('reviewNote', '') == ''
+            || !changed().hasAny(['reviewNote']));
+      }
+      function changesFollow() {
+        let before = restaurantId in get(userPath(request.auth.uid)).data.following;
+        let after = restaurantId in getAfter(userPath(request.auth.uid)).data.following;
+        return changed().hasOnly(['followersCount'])
+          && ((delta('followersCount') == 1 && !before && after)
+            || (delta('followersCount') == -1 && before && !after));
+      }
+      function reviewPath(uid) {
+        return /databases/$(database)/documents/restaurants/$(restaurantId)/reviews/$(uid);
+      }
+      // Rating totals have to match the change to the caller's own review.
+      function changesRating() {
+        let path = reviewPath(request.auth.uid);
+        let had = exists(path);
+        let has = existsAfter(path);
+        let before = had ? get(path).data.rating : 0;
+        let after = has ? getAfter(path).data.rating : 0;
+        return changed().hasOnly(['ratingSum', 'ratingCount'])
+          && delta('ratingSum') == after - before
+          && delta('ratingCount') == (has ? 1 : 0) - (had ? 1 : 0);
+      }
+
+      match /menu/{itemId} {
         allow read: if true;
-        allow write: if isAdmin() || isOwner(restaurantId);
+        allow create, update: if isOwner(restaurantId)
+          && isText(request.resource.data.name, 80)
+          && request.resource.data.price is number
+          && request.resource.data.price >= 0;
+        allow delete: if isOwner(restaurantId) || isAdmin();
+      }
+
+      match /reviews/{userId} {
+        allow read: if true;
+        // Restaurants can't review themselves.
+        allow create, update: if isOwner(userId) && userId != restaurantId
+          && request.resource.data.userId == userId
+          && request.resource.data.rating is int
+          && request.resource.data.rating >= 1
+          && request.resource.data.rating <= 5
+          && isText(request.resource.data.text, 500)
+          && totalsMoveBy(request.resource.data.rating
+            - (resource == null ? 0 : resource.data.rating));
+        allow delete: if isAdmin()
+          || (isOwner(userId) && totalsMoveBy(-resource.data.rating));
+
+        function totalsMoveBy(amount) {
+          let page = /databases/$(database)/documents/restaurants/$(restaurantId);
+          return getAfter(page).data.ratingSum - get(page).data.ratingSum == amount;
+        }
+      }
+
+      // Daily counters, e.g. stats/2026-12-31. Each write adds one event.
+      match /stats/{day} {
+        allow read: if isOwner(restaurantId) || isAdmin();
+        allow create, update: if isSignedIn()
+          && request.auth.uid != restaurantId
+          && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && addsOneEvent(resource == null ? {} : resource.data,
+            request.resource.data);
+
+        function addsOneEvent(before, after) {
+          let hour = string((request.time + duration.value(3, 'h')).hours());
+          let hoursBefore = before.get('hours', {});
+          let hoursAfter = after.get('hours', {});
+          let fields = ['views', 'likes', 'saves', 'shares', 'orderClicks',
+            'profileVisits'];
+          return after.diff(before).affectedKeys().hasOnly(fields.concat(['hours']))
+            && step(before, after, 'views') + step(before, after, 'likes')
+              + step(before, after, 'saves') + step(before, after, 'shares')
+              + step(before, after, 'orderClicks')
+              + step(before, after, 'profileVisits') == 1
+            && after.diff(before).affectedKeys().size() == 2
+            && hoursAfter.diff(hoursBefore).affectedKeys().hasOnly([hour])
+            && hoursAfter.get(hour, 0) - hoursBefore.get(hour, 0) == 1;
+        }
+        function step(before, after, field) {
+          return after.get(field, 0) - before.get(field, 0);
+        }
       }
     }
 
-    match /analytics/{logId} {
-      allow create: if isSignedIn();
-      allow read: if isSignedIn();
-      allow update, delete: if false;
-    }
-    match /analytics_logs/{logId} {
-      allow create: if isSignedIn();
-      allow read: if isAdmin();
-      allow update, delete: if false;
+    // Reports: anyone signed in can file one, only admins can see them.
+
+    match /reports/{reportId} {
+      allow create, update: if isSignedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && reportId == request.resource.data.videoId + '_' + request.auth.uid
+        && isText(request.resource.data.reason, 200);
+      allow read, delete: if isAdmin();
     }
   }
 }

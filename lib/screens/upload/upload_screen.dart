@@ -1,12 +1,21 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import '../../theme/app_theme.dart';
 import '../../models/restaurant_model.dart';
-import '../../providers/video_provider.dart';
+import '../../models/user_model.dart';
+import '../../models/video_model.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/restaurant_provider.dart';
+import '../../providers/video_provider.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/formatting.dart';
+import '../../utils/session.dart';
+import '../../widgets/common.dart';
+import 'post_fields.dart';
+
+const _maxPhotos = 5;
+const _maxVideoBytes = 100 * 1024 * 1024; // Also enforced by storage.rules.
 
 class UploadScreen extends ConsumerStatefulWidget {
   const UploadScreen({super.key});
@@ -17,294 +26,332 @@ class UploadScreen extends ConsumerStatefulWidget {
 
 class _UploadScreenState extends ConsumerState<UploadScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _captionController = TextEditingController();
-  final _tagsController = TextEditingController();
-  final _priceController = TextEditingController();
-  final ImagePicker _picker = ImagePicker();
+  final _caption = TextEditingController();
+  final _price = TextEditingController();
+  final _tags = TextEditingController();
+  final _offer = TextEditingController();
+  final _picker = ImagePicker();
 
-  String? _selectedRestaurantId;
+  /// What the user typed or picked as the restaurant.
+  String _placeName = '';
+  RestaurantModel? _restaurant;
+
+  bool _isPhoto = false;
+  List<XFile> _files = [];
+  List<Uint8List> _previews = [];
+  DateTime? _offerEndsAt;
   bool _isUploading = false;
-  File? _videoFile;
+  double _progress = 0;
 
   @override
   void dispose() {
-    _captionController.dispose();
-    _tagsController.dispose();
-    _priceController.dispose();
+    _caption.dispose();
+    _price.dispose();
+    _tags.dispose();
+    _offer.dispose();
     super.dispose();
   }
 
-  Future<void> _pickVideo() async {
+  Future<void> _pick(Future<List<XFile>> Function() choose) async {
     try {
-      final XFile? video = await _picker.pickVideo(source: ImageSource.gallery);
-      if (video != null) {
-        setState(() {
-          _videoFile = File(video.path);
-        });
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('Video selected')));
-        }
+      final files = await choose();
+      if (files.isEmpty) return;
+      if (!_isPhoto && await files.first.length() > _maxVideoBytes) {
+        if (mounted) showMessage(context, 'Choose a video under 100 MB');
+        return;
       }
-    } catch (e) {
-      debugPrint('Error picking video: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error picking video: $e')));
-      }
+      final previews = [
+        if (_isPhoto)
+          for (final file in files) await file.readAsBytes(),
+      ];
+      if (!mounted) return;
+      setState(() {
+        _files = files;
+        _previews = previews;
+      });
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not open that file');
     }
   }
 
-  Future<void> _uploadVideo(List<RestaurantModel> restaurants) async {
+  void _fromGallery() => _pick(() async {
+    if (_isPhoto) {
+      final photos = await _picker.pickMultiImage(
+        limit: _maxPhotos,
+        maxWidth: 1440,
+        maxHeight: 1920,
+        imageQuality: 85,
+      );
+      // Some platforms ignore the limit.
+      return photos.take(_maxPhotos).toList();
+    }
+    final video = await _picker.pickVideo(source: ImageSource.gallery);
+    return [?video];
+  });
+
+  void _fromCamera() => _pick(() async {
+    final file = _isPhoto
+        ? await _picker.pickImage(
+            source: ImageSource.camera,
+            maxWidth: 1440,
+            maxHeight: 1920,
+            imageQuality: 85,
+          )
+        : await _picker.pickVideo(
+            source: ImageSource.camera,
+            maxDuration: const Duration(seconds: 60),
+          );
+    return [?file];
+  });
+
+  Future<void> _publish(UserModel user, RestaurantModel? ownRestaurant) async {
     if (!_formKey.currentState!.validate()) return;
-    if (_videoFile == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a video first')),
+    if (_files.isEmpty) {
+      showMessage(
+        context,
+        _isPhoto ? 'Add a photo first' : 'Add a video first',
       );
       return;
     }
-
-    final currentUser = ref.read(currentUserProvider);
-    if (currentUser == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('You must be logged in to post')),
-      );
-      return;
-    }
-
+    final restaurant = ownRestaurant ?? _restaurant;
+    final offer = ownRestaurant == null ? '' : _offer.text.trim();
     setState(() {
       _isUploading = true;
+      _progress = 0;
     });
-
     try {
-      final userDetails = ref.read(userDetailsProvider).value;
-      final restaurant = restaurants.firstWhere(
-        (r) => r.id == _selectedRestaurantId,
-        orElse: () => throw Exception('Selected restaurant not found'),
-      );
-      final tags = _tagsController.text
-          .split(' ')
-          .where((tag) => tag.isNotEmpty)
-          .toList();
-
-      final price = double.tryParse(_priceController.text) ?? 0.0;
-
       await ref
           .read(videoServiceProvider)
-          .uploadVideo(
-            videoFile: _videoFile!,
-            userId: currentUser.uid,
-            username: userDetails?.username ?? 'User',
-            caption: _captionController.text,
-            tags: tags,
-            restaurantId: restaurant.id,
-            restaurantName: restaurant.name,
-            price: price,
+          .publish(
+            draft: VideoModel(
+              id: '',
+              mediaType: _isPhoto ? 'photo' : 'video',
+              restaurantId: restaurant?.id ?? '',
+              restaurantName: restaurant?.name ?? _placeName.trim(),
+              dishName: _caption.text.trim(),
+              userId: user.uid,
+              username: user.username,
+              tags: parseTags(_tags.text),
+              price: double.tryParse(_price.text.trim()) ?? 0,
+              offerText: offer,
+              offerEndsAt: offer.isEmpty ? null : _offerEndsAt,
+              createdAt: DateTime.now(),
+            ),
+            files: _files,
+            onProgress: (progress) {
+              if (mounted) setState(() => _progress = progress);
+            },
           );
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Video uploaded successfully!')),
-        );
-        Navigator.pop(context);
-      }
+      ref.invalidate(homeFeedProvider);
+      if (!mounted) return;
+      showMessage(context, 'Posted');
+      Navigator.pop(context);
     } catch (e) {
+      debugPrint('Upload failed: $e');
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Upload failed: $e')));
+        showMessage(context, 'Could not post. Check your connection.');
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _isUploading = false;
-        });
-      }
+      if (mounted) setState(() => _isUploading = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final isBusiness = ref.watch(userDetailsProvider).value?.role == 'business';
-    // Business accounts can only post for their own restaurant; regular users
-    // can tag any restaurant.
-    final AsyncValue<List<RestaurantModel>> restaurantsAsync = isBusiness
-        ? ref
-              .watch(currentBusinessProvider)
-              .whenData((r) => r == null ? <RestaurantModel>[] : [r])
-        : ref.watch(restaurantsProvider);
-    final availableRestaurants = restaurantsAsync.value;
-    if (_selectedRestaurantId == null &&
-        availableRestaurants != null &&
-        availableRestaurants.length == 1) {
-      _selectedRestaurantId = availableRestaurants.first.id;
-    }
+    final user = ref.watch(userDetailsProvider).value;
+    final isBusiness = user?.isBusiness ?? false;
+    final ownRestaurant = isBusiness
+        ? ref.watch(currentBusinessProvider).value
+        : null;
+    final isReady = user != null && (!isBusiness || ownRestaurant != null);
+    const gap = SizedBox(height: 16);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('New Post'),
-        actions: [
-          TextButton(
-            onPressed: _isUploading || availableRestaurants == null
-                ? null
-                : () => _uploadVideo(availableRestaurants),
-            child: _isUploading
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text(
-                    'Post',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Video Picker Placeholder
-              GestureDetector(
-                onTap: _pickVideo,
-                child: Container(
-                  height: 200,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: AppTheme.surfaceColor,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: _videoFile != null
-                          ? AppTheme.primaryColor
-                          : Colors.grey,
-                      width: 2,
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        _videoFile != null
-                            ? Icons.check_circle
-                            : Icons.video_library,
-                        size: 48,
-                        color: _videoFile != null
-                            ? AppTheme.primaryColor
-                            : Colors.grey,
+    return PopScope(
+      canPop: !_isUploading,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('New post')),
+        body: SafeArea(
+          child: Form(
+            key: _formKey,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(
+                        value: false,
+                        icon: Icon(Icons.videocam_outlined),
+                        label: Text('Video'),
                       ),
-                      const SizedBox(height: 16),
-                      Text(
-                        _videoFile != null ? 'Video Selected' : 'Select Video',
-                        style: TextStyle(
-                          color: _videoFile != null
-                              ? AppTheme.primaryColor
-                              : Colors.grey,
-                          fontWeight: FontWeight.bold,
+                      ButtonSegment(
+                        value: true,
+                        icon: Icon(Icons.photo_outlined),
+                        label: Text('Photos'),
+                      ),
+                    ],
+                    selected: {_isPhoto},
+                    onSelectionChanged: _isUploading
+                        ? null
+                        : (values) => setState(() {
+                            _isPhoto = values.first;
+                            _files = [];
+                            _previews = [];
+                          }),
+                  ),
+                  gap,
+                  _buildPreview(),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _isUploading ? null : _fromGallery,
+                          icon: const Icon(Icons.photo_library_outlined),
+                          label: const Text('Gallery'),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _isUploading ? null : _fromCamera,
+                          icon: const Icon(Icons.camera_alt_outlined),
+                          label: const Text('Camera'),
                         ),
                       ),
                     ],
                   ),
-                ),
-              ),
-              const SizedBox(height: 24),
-
-              // Caption
-              TextFormField(
-                controller: _captionController,
-                decoration: const InputDecoration(
-                  labelText: 'Caption',
-                  hintText: 'Write something about this dish...',
-                  alignLabelWithHint: true,
-                ),
-                maxLines: 3,
-                validator: (value) {
-                  if (value == null || value.isEmpty) {
-                    return 'Please enter a caption';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-
-              // Price
-              TextFormField(
-                controller: _priceController,
-                decoration: const InputDecoration(
-                  labelText: 'Price (BHD)',
-                  hintText: 'e.g., 2.500',
-                  prefixIcon: Icon(Icons.attach_money),
-                ),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                validator: (value) {
-                  if (value == null || value.isEmpty) {
-                    return 'Please enter a price';
-                  }
-                  if (double.tryParse(value) == null) {
-                    return 'Please enter a valid number';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-
-              // Tags
-              TextFormField(
-                controller: _tagsController,
-                decoration: const InputDecoration(
-                  labelText: 'Tags',
-                  hintText: 'e.g., #burger #spicy #dinner',
-                  prefixIcon: Icon(Icons.tag),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Restaurant Selector
-              restaurantsAsync.when(
-                data: (restaurants) {
-                  if (restaurants.isEmpty) {
-                    return const Text(
-                      'No restaurant available. Business accounts need a '
-                      'restaurant profile; otherwise contact admin.',
-                    );
-                  }
-                  return DropdownButtonFormField<String>(
-                    initialValue: _selectedRestaurantId,
+                  const SizedBox(height: 24),
+                  PostFields(caption: _caption, price: _price),
+                  gap,
+                  TextFormField(
+                    controller: _tags,
                     decoration: const InputDecoration(
-                      labelText: 'Tag Restaurant',
-                      prefixIcon: Icon(Icons.store),
+                      labelText: 'Tags (optional)',
+                      hintText: '#burger #spicy',
                     ),
-                    items: restaurants.map((restaurant) {
-                      return DropdownMenuItem(
-                        value: restaurant.id,
-                        child: Text(restaurant.name),
-                      );
-                    }).toList(),
-                    onChanged: (value) {
-                      setState(() {
-                        _selectedRestaurantId = value;
-                      });
-                    },
-                    validator: (value) {
-                      if (value == null) {
-                        return 'Please select a restaurant';
-                      }
-                      return null;
-                    },
-                  );
-                },
-                loading: () => const Center(child: CircularProgressIndicator()),
-                error: (e, _) => Text('Error loading restaurants: $e'),
+                  ),
+                  gap,
+                  if (isBusiness)
+                    OfferFields(
+                      text: _offer,
+                      endsAt: _offerEndsAt,
+                      onEndsAtChanged: (date) =>
+                          setState(() => _offerEndsAt = date),
+                    )
+                  else
+                    _buildRestaurantField(),
+                  const SizedBox(height: 24),
+                  if (_isUploading) ...[
+                    LinearProgressIndicator(value: _progress),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Uploading ${(_progress * 100).round()}%',
+                      textAlign: TextAlign.center,
+                    ),
+                    gap,
+                  ],
+                  BusyButton(
+                    isBusy: _isUploading,
+                    label: 'Post',
+                    onPressed: isReady
+                        ? () => _publish(user, ownRestaurant)
+                        : null,
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPreview() {
+    return Container(
+      height: 200,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: _previews.isNotEmpty
+          ? ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _previews.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (_, index) =>
+                  Image.memory(_previews[index], height: 200, cacheHeight: 600),
+            )
+          : Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  _files.isNotEmpty
+                      ? Icons.check_circle
+                      : (_isPhoto ? Icons.photo_library : Icons.video_library),
+                  size: 48,
+                  color: _files.isNotEmpty
+                      ? AppTheme.primaryColor
+                      : Colors.white38,
+                ),
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    _files.isNotEmpty
+                        ? _files.first.name
+                        : (_isPhoto
+                              ? 'Up to $_maxPhotos photos'
+                              : 'One video, up to 100 MB'),
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white60),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  /// Suggests restaurants on Akalt but accepts any name, so people can post
+  /// about places that have not joined yet.
+  Widget _buildRestaurantField() {
+    final restaurants = ref.watch(restaurantsProvider).value ?? const [];
+    return Autocomplete<RestaurantModel>(
+      displayStringForOption: (restaurant) => restaurant.name,
+      optionsBuilder: (value) {
+        final query = value.text.trim().toLowerCase();
+        return restaurants.where((r) => r.name.toLowerCase().contains(query));
+      },
+      onSelected: (restaurant) => setState(() {
+        _restaurant = restaurant;
+        _placeName = restaurant.name;
+      }),
+      fieldViewBuilder: (_, controller, focusNode, _) => TextFormField(
+        controller: controller,
+        focusNode: focusNode,
+        maxLength: 60,
+        validator: (value) =>
+            (value?.trim().isEmpty ?? true) ? 'Say where you had this' : null,
+        onChanged: (text) => setState(() {
+          _placeName = text;
+          _restaurant = restaurants
+              .where((r) => r.name.toLowerCase() == text.trim().toLowerCase())
+              .firstOrNull;
+        }),
+        decoration: InputDecoration(
+          labelText: 'Restaurant',
+          counterText: '',
+          prefixIcon: const Icon(Icons.store),
+          suffixIcon: _restaurant == null
+              ? null
+              : const Icon(Icons.verified, color: AppTheme.primaryColor),
+          helperText: _placeName.isNotEmpty && _restaurant == null
+              ? 'Not on Akalt yet. You can still post.'
+              : null,
         ),
       ),
     );
