@@ -56,11 +56,12 @@ const _restaurant = RestaurantModel(
   referralLinks: {'whatsapp': '33000000'},
 );
 
-Future<void> _pumpApp(
+Future<FakeFirebaseFirestore> _pumpApp(
   WidgetTester tester, {
   UserModel? user,
   RestaurantModel? business,
   List<VideoModel> videos = const [],
+  bool isDeleted = false,
 }) async {
   tester.view.physicalSize = const Size(1080, 2280);
   tester.view.devicePixelRatio = 2.75;
@@ -78,7 +79,9 @@ Future<void> _pumpApp(
         restaurantByIdProvider.overrideWith(
           (ref, id) => Stream.value(_restaurant),
         ),
-        videoByIdProvider.overrideWith((ref, id) => Stream.value(_post)),
+        videoByIdProvider.overrideWith(
+          (ref, id) => Stream.value(isDeleted ? null : _post),
+        ),
         recentVideosProvider.overrideWith((ref) async => videos),
         videoServiceProvider.overrideWithValue(VideoService(firestore: db)),
         analyticsServiceProvider.overrideWithValue(
@@ -92,6 +95,7 @@ Future<void> _pumpApp(
   for (var i = 0; i < 4; i++) {
     await tester.pump(const Duration(milliseconds: 50));
   }
+  return db;
 }
 
 void main() {
@@ -126,6 +130,53 @@ void main() {
     expect(find.text('Free refill'), findsOneWidget);
     expect(find.text('WhatsApp'), findsOneWidget);
     expect(find.text('1.5K'), findsOneWidget);
+  });
+
+  testWidgets('a slow, short drag is enough to reach the next post', (
+    tester,
+  ) async {
+    final second = VideoModel.fromMap({..._post.toMap(), 'id': 'p2'});
+    await _pumpApp(tester, videos: [_post, second]);
+    bool isActive(String id) =>
+        tester.widget<VideoPlayerWidget>(find.byKey(ValueKey(id))).isActive;
+    Future<void> drag(double dy) async {
+      final feed = tester.getCenter(find.byType(PageView).first);
+      await tester.timedDragFrom(
+        feed,
+        Offset(0, dy),
+        const Duration(seconds: 6),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await drag(-60);
+    expect(isActive('p1'), isTrue);
+    await drag(-220);
+    expect(isActive('p2'), isTrue);
+    await drag(220);
+    expect(isActive('p1'), isTrue);
+  });
+
+  testWidgets('a double tap likes the post', (tester) async {
+    const user = UserModel(uid: 'ali', username: 'ali');
+    final db = await _pumpApp(tester, user: user, videos: [_post]);
+    await db.doc('users/ali').set(user.toMap());
+    await db.doc('videos/p1').set(_post.toMap());
+
+    final post = tester.getCenter(find.byType(VideoPlayerWidget));
+    await tester.tapAt(post);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(post);
+    await tester.pumpAndSettle();
+
+    final saved = await db.doc('videos/p1').get();
+    expect(saved.data()!['likes'], _post.likes + 1);
+  });
+
+  testWidgets('a deleted post disappears from an open feed', (tester) async {
+    await _pumpApp(tester, videos: [_post], isDeleted: true);
+    expect(find.text('This post is no longer available'), findsOneWidget);
+    expect(find.text('Karak and chapati'), findsNothing);
   });
 
   testWidgets('guests are asked to log in before liking or posting', (

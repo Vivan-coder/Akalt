@@ -6,6 +6,7 @@
       "ignore": [
         "node_modules",
         "scripts",
+        "demo-media",
         "test",
         ".git",
         "firebase-debug.log",

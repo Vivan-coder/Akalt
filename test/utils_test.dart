@@ -41,6 +41,7 @@ void main() {
       expect(link.uri.host, 'wa.me');
       expect(link.uri.path, '/97333000000');
       expect(link.uri.queryParameters['text'], contains('Machboos & rice'));
+      expect(link.uri.toString(), isNot(contains('+')));
     });
 
     test('ordering comes first and unusable links are dropped', () {

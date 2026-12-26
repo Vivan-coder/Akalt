@@ -24,6 +24,9 @@ import 'comments_sheet.dart';
 import 'post_media.dart';
 import 'post_menu.dart';
 
+/// Keeps white text and icons readable over bright food.
+const _shadows = [Shadow(color: Colors.black87, blurRadius: 6)];
+
 /// A full-screen post: media, caption, order buttons and engagement actions.
 class VideoPlayerWidget extends ConsumerStatefulWidget {
   final VideoModel video;
@@ -237,8 +240,17 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
   @override
   Widget build(BuildContext context) {
     // Live counts; falls back to the copy the feed was loaded with.
-    final video =
-        ref.watch(videoByIdProvider(widget.video.id)).value ?? widget.video;
+    final liveVideo = ref.watch(videoByIdProvider(widget.video.id));
+    if (liveVideo.hasValue && liveVideo.value == null) {
+      return const ColoredBox(
+        color: Colors.black,
+        child: EmptyState(
+          icon: Icons.no_food_outlined,
+          title: 'This post is no longer available',
+        ),
+      );
+    }
+    final video = liveVideo.value ?? widget.video;
     final restaurant = ref
         .watch(restaurantByIdProvider(video.restaurantId))
         .value;
@@ -273,7 +285,7 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
                     Colors.transparent,
                     Colors.black87,
                   ],
-                  stops: [0, 0.15, 0.55, 1],
+                  stops: [0, 0.15, 0.45, 1],
                 ),
               ),
             ),
@@ -308,7 +320,12 @@ class _VideoPlayerWidgetState extends ConsumerState<VideoPlayerWidget>
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Expanded(child: _buildInfo(context, video, restaurant)),
+                  Expanded(
+                    child: DefaultTextStyle.merge(
+                      style: const TextStyle(shadows: _shadows),
+                      child: _buildInfo(context, video, restaurant),
+                    ),
+                  ),
                   const SizedBox(width: 12),
                   _buildActions(video, restaurant, user, isLiked, isSaved),
                 ],
@@ -521,7 +538,7 @@ class _ActionButton extends StatelessWidget {
         IconButton(
           onPressed: onTap,
           tooltip: tooltip,
-          icon: Icon(icon, color: color, size: 28),
+          icon: Icon(icon, color: color, size: 28, shadows: _shadows),
         ),
         if (label != null)
           Transform.translate(
@@ -532,6 +549,7 @@ class _ActionButton extends StatelessWidget {
                 color: Colors.white,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
+                shadows: _shadows,
               ),
             ),
           ),

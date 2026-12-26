@@ -111,7 +111,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen> {
                 children: [
                   const Expanded(
                     child: Text(
-                      'Turn on location to see what is nearest.',
+                      'We can\'t find you. Check that location is on.',
                       style: TextStyle(color: Colors.white60),
                     ),
                   ),

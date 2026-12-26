@@ -43,16 +43,26 @@ you away from the live Firebase project.
 flutter pub get
 npm --prefix functions install
 
+# Once: download the demo food videos (needs ffmpeg, takes several minutes)
+npm --prefix functions run demo:clips
+
 # Terminal 1
 firebase emulators:start --only auth,firestore,storage
 
-# Terminal 2: demo restaurants, posts and statistics
+# Terminal 2: demo restaurants, videos and statistics
 npm --prefix functions run seed
 flutter run --dart-define=EMULATOR_HOST=10.0.2.2
 ```
 
 `10.0.2.2` is how the Android emulator reaches your computer. The seed script
-prints the demo logins. Leave out `--dart-define` to use the live project.
+prints the demo logins. Emulator data is lost when you stop the emulators, so
+run the seed again after a restart. Leave out `--dart-define` to use the live
+project.
+
+The demo restaurants are made up. Their videos come from Wikimedia Commons,
+cut to short portrait clips. Authors and licences are listed in
+[demo-clips.json](functions/scripts/demo-clips.json); credit them if you show
+the clips publicly.
 
 Only Android is registered in Firebase so far. For iOS or web, run
 `flutterfire configure` first.

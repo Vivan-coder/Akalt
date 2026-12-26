@@ -107,6 +107,18 @@ void main() {
     );
   });
 
+  test('the same place does not appear twice in a row', () {
+    expect(
+      rank([
+        _post('a1', likes: 900, restaurantId: 'a'),
+        _post('a2', likes: 800, restaurantId: 'a'),
+        _post('a3', likes: 700, restaurantId: 'a'),
+        _post('b1', likes: 10, restaurantId: 'b'),
+      ]),
+      ['a1', 'b1', 'a2', 'a3'],
+    );
+  });
+
   test('offers expire', () {
     final ended = _post(
       'a',

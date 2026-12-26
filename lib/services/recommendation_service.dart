@@ -79,6 +79,22 @@ class RecommendationService {
           ),
         ),
     ]..sort((a, b) => b.$2.compareTo(a.$2));
-    return [for (final (video, _) in scored) video];
+    return _spreadOut([for (final (video, _) in scored) video]);
+  }
+
+  /// Avoids two posts in a row about the same place, moving the next best
+  /// post up instead. Leaves the order alone when nothing else is left.
+  List<VideoModel> _spreadOut(List<VideoModel> ranked) {
+    String placeOf(VideoModel video) =>
+        video.restaurantId.isEmpty ? video.restaurantName : video.restaurantId;
+    final waiting = [...ranked];
+    final result = <VideoModel>[];
+    while (waiting.isNotEmpty) {
+      final next = result.isEmpty
+          ? 0
+          : waiting.indexWhere((v) => placeOf(v) != placeOf(result.last));
+      result.add(waiting.removeAt(max(0, next)));
+    }
+    return result;
   }
 }

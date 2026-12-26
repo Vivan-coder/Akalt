@@ -38,7 +38,8 @@ Uri? _whatsappLink(String? value, String? dishName) {
   final message = dishName == null
       ? 'Hi! I found you on Akalt and would like to order.'
       : 'Hi! I saw "$dishName" on Akalt and would like to order.';
-  return Uri.https('wa.me', '/$phone', {'text': message});
+  // WhatsApp documents %20 for spaces; Uri.https would write them as +.
+  return Uri.parse('https://wa.me/$phone?text=${Uri.encodeComponent(message)}');
 }
 
 Uri? _instagramLink(String? value) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -16,16 +17,28 @@ class LocationService {
           permission == LocationPermission.deniedForever) {
         return null;
       }
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.medium,
-          timeLimit: Duration(seconds: 10),
-        ),
-      );
-      return LatLng(position.latitude, position.longitude);
+      final position = await _position();
+      return position == null
+          ? null
+          : LatLng(position.latitude, position.longitude);
     } catch (e) {
       debugPrint('Location unavailable: $e');
       return null;
+    }
+  }
+
+  /// High accuracy, because anything lower skips GPS and finds nothing when
+  /// Wi-Fi is off.
+  Future<Position?> _position() async {
+    try {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+    } on TimeoutException {
+      return Geolocator.getLastKnownPosition();
     }
   }
 }
