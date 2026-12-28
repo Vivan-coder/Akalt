@@ -1,347 +1,236 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import '../../models/user_model.dart';
+import '../../models/video_model.dart';
 import '../../providers/auth_provider.dart';
-import '../../providers/video_provider.dart';
 import '../../providers/user_provider.dart';
+import '../../providers/video_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/formatting.dart';
+import '../../utils/session.dart';
+import '../../widgets/common.dart';
+import '../../widgets/follow_button.dart';
+import '../main_layout.dart';
+import 'edit_profile_screen.dart';
 import 'settings_screen.dart';
 
-class ProfileScreen extends ConsumerStatefulWidget {
-  final String? userId; // If null, shows current user's profile
+class ProfileScreen extends ConsumerWidget {
+  /// Whose profile to show; the signed-in user's own when null.
+  final String? userId;
 
   const ProfileScreen({super.key, this.userId});
 
   @override
-  ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
-}
+  Widget build(BuildContext context, WidgetRef ref) {
+    final currentUserId = ref.watch(currentUserIdProvider);
+    final targetId = userId ?? currentUserId;
 
-class _ProfileScreenState extends ConsumerState<ProfileScreen>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
-  bool _isBookmarked = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
-
-  void _toggleBookmark() {
-    setState(() => _isBookmarked = !_isBookmarked);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_isBookmarked ? 'Bookmarked' : 'Bookmark removed'),
-      ),
-    );
-  }
-
-  void _editProfile() {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Edit Profile tapped')));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // Determine which user to display
-    final currentUser = ref.watch(currentUserProvider);
-    final targetUserId = widget.userId ?? currentUser?.uid;
-
-    // If no target user, show error
-    if (targetUserId == null) {
-      return const Scaffold(
-        body: Center(child: Text('Please log in to view profiles')),
+    if (targetId == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Profile')),
+        body: EmptyState(
+          icon: Icons.person_outline,
+          title: 'You are browsing as a guest',
+          message: 'Log in to like, save and post, and to follow restaurants.',
+          actionLabel: 'Log in or sign up',
+          onAction: () => goToLogin(context),
+        ),
       );
     }
 
-    // Use different provider based on whether viewing self or others
-    final bool isViewingSelf =
-        widget.userId == null || widget.userId == currentUser?.uid;
-
-    final userAsync = isViewingSelf
+    final isSelf = targetId == currentUserId;
+    final userAsync = isSelf
         ? ref.watch(userDetailsProvider)
-        : ref.watch(userByIdProvider(targetUserId));
+        : ref.watch(userByIdProvider(targetId));
 
     return Scaffold(
       appBar: AppBar(
-        title: userAsync.when(
-          data: (user) => Text(
-            user?.username ?? 'Profile',
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-          loading: () => const Text('Loading...'),
-          error: (_, __) => const Text('Profile'),
-        ),
-        centerTitle: true,
+        title: Text(userAsync.value?.username ?? 'Profile'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.settings),
-            onPressed: () {
-              Navigator.push(
+          if (isSelf)
+            IconButton(
+              tooltip: 'Settings',
+              icon: const Icon(Icons.settings),
+              onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              );
-            },
-          ),
+              ),
+            ),
         ],
       ),
       body: userAsync.when(
-        data: (user) {
-          if (user == null) {
-            return const Center(child: Text('User not found'));
-          }
-          final userVideosAsync = ref.watch(userVideosProvider(user.uid));
-
-          return NestedScrollView(
-            headerSliverBuilder: (context, innerBoxIsScrolled) {
-              return [
-                SliverToBoxAdapter(
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 20),
-                      CircleAvatar(
-                        radius: 48,
-                        backgroundImage: user.photoUrl != null
-                            ? NetworkImage(user.photoUrl!)
-                            : const NetworkImage(
-                                'https://via.placeholder.com/150',
-                              ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '@${user.username}',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _buildStat('Following', '${user.following.length}'),
-                          _buildStat('Followers', '${user.followers.length}'),
-                          userVideosAsync.when(
-                            data: (videos) {
-                              final totalLikes = videos.fold<int>(
-                                0,
-                                (sum, video) => sum + video.likes,
-                              );
-                              return _buildStat('Likes', '$totalLikes');
-                            },
-                            loading: () => _buildStat('Likes', '...'),
-                            error: (_, __) => _buildStat('Likes', '0'),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 24),
-                      // Show follow button if viewing another user's profile
-                      if (!isViewingSelf) ...[
-                        Consumer(
-                          builder: (context, ref, _) {
-                            final isFollowingAsync = ref.watch(
-                              isFollowingProvider(user.uid),
-                            );
-                            final isFollowing = isFollowingAsync.value ?? false;
-
-                            return ElevatedButton(
-                              onPressed: () async {
-                                final currentUser = ref.read(
-                                  currentUserProvider,
-                                );
-                                if (currentUser != null) {
-                                  await ref
-                                      .read(userServiceProvider)
-                                      .toggleFollow(currentUser.uid, user.uid);
-                                }
-                              },
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: isFollowing
-                                    ? AppTheme.surfaceColor
-                                    : AppTheme.primaryColor,
-                                foregroundColor: Colors.white,
-                              ),
-                              child: Text(isFollowing ? 'Following' : 'Follow'),
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      // Show edit profile button only when viewing self
-                      if (isViewingSelf) ...[
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            ElevatedButton(
-                              onPressed: _editProfile,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppTheme.surfaceColor,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 32,
-                                ),
-                              ),
-                              child: const Text('Edit Profile'),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              decoration: BoxDecoration(
-                                color: AppTheme.surfaceColor,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: IconButton(
-                                icon: Icon(
-                                  _isBookmarked
-                                      ? Icons.bookmark
-                                      : Icons.bookmark_border,
-                                ),
-                                onPressed: _toggleBookmark,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 24),
-                    ],
-                  ),
-                ),
-                SliverPersistentHeader(
-                  delegate: _SliverAppBarDelegate(
-                    TabBar(
-                      controller: _tabController,
-                      indicatorColor: AppTheme.primaryColor,
-                      indicatorWeight: 2,
-                      labelColor: Colors.white,
-                      unselectedLabelColor: Colors.grey,
-                      tabs: const [
-                        Tab(text: 'Videos', icon: Icon(Icons.grid_on)),
-                        Tab(text: 'Liked', icon: Icon(Icons.favorite_border)),
-                      ],
-                    ),
-                  ),
-                  pinned: true,
-                ),
-              ];
-            },
-            body: TabBarView(
-              controller: _tabController,
-              children: [
-                // Videos Tab
-                userVideosAsync.when(
-                  data: (videos) {
-                    if (videos.isEmpty) {
-                      return const Center(
-                        child: Text(
-                          'No videos yet',
-                          style: TextStyle(color: Colors.grey),
-                        ),
-                      );
-                    }
-                    return GridView.builder(
-                      padding: const EdgeInsets.all(2),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            crossAxisSpacing: 2,
-                            mainAxisSpacing: 2,
-                            childAspectRatio: 0.7,
-                          ),
-                      itemCount: videos.length,
-                      itemBuilder: (context, index) {
-                        final video = videos[index];
-                        return Container(
-                          color: Colors.grey[300],
-                          child: video.thumbnailUrl.isNotEmpty
-                              ? CachedNetworkImage(
-                                  imageUrl: video.thumbnailUrl,
-                                  fit: BoxFit.cover,
-                                  placeholder: (context, url) => const Center(
-                                    child: CircularProgressIndicator(),
-                                  ),
-                                  errorWidget: (context, url, error) =>
-                                      const Center(
-                                        child: Icon(
-                                          Icons.play_circle_outline,
-                                          color: Colors.white,
-                                          size: 48,
-                                        ),
-                                      ),
-                                )
-                              : const Center(
-                                  child: Icon(
-                                    Icons.play_circle_outline,
-                                    color: Colors.white,
-                                    size: 48,
-                                  ),
-                                ),
-                        );
-                      },
-                    );
-                  },
-                  loading: () =>
-                      const Center(child: CircularProgressIndicator()),
-                  error: (_, __) =>
-                      const Center(child: Text('Error loading videos')),
-                ),
-                // Liked Tab
-                const Center(
-                  child: Text(
-                    'Liked videos coming soon',
-                    style: TextStyle(color: Colors.grey),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+        data: (user) => user == null
+            ? const EmptyState(
+                icon: Icons.person_off_outlined,
+                title: 'This account no longer exists',
+              )
+            : _ProfileBody(user: user, isSelf: isSelf),
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (_, __) => const Center(child: Text('Error loading profile')),
+        error: (_, _) => EmptyState.error(
+          onAction: () => isSelf
+              ? ref.invalidate(userDetailsProvider)
+              : ref.invalidate(userByIdProvider(targetId)),
+        ),
       ),
     );
   }
+}
 
-  Widget _buildStat(String label, String value) {
+class _ProfileBody extends ConsumerWidget {
+  final UserModel user;
+  final bool isSelf;
+
+  const _ProfileBody({required this.user, required this.isSelf});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final postsAsync = ref.watch(userVideosProvider(user.uid));
+    final likes = (postsAsync.value ?? []).fold<int>(
+      0,
+      (total, post) => total + post.likes,
+    );
+
+    // Liked and saved posts are private to their owner.
+    return DefaultTabController(
+      length: isSelf ? 3 : 1,
+      child: NestedScrollView(
+        headerSliverBuilder: (_, _) => [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  Avatar(url: user.photoUrl, name: user.username, radius: 48),
+                  const SizedBox(height: 12),
+                  Text(
+                    '@${user.username}',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (user.bio.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(user.bio, textAlign: TextAlign.center),
+                    ),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      _Stat('Following', user.following.length),
+                      _Stat('Followers', user.followers.length),
+                      _Stat('Likes', likes),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  if (isSelf)
+                    OutlinedButton(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => EditProfileScreen(user: user),
+                        ),
+                      ),
+                      child: const Text('Edit profile'),
+                    )
+                  else
+                    FollowButton(targetId: user.uid, isRestaurant: false),
+                ],
+              ),
+            ),
+          ),
+          if (isSelf)
+            const SliverToBoxAdapter(
+              child: TabBar(
+                indicatorColor: AppTheme.primaryColor,
+                labelColor: Colors.white,
+                unselectedLabelColor: Colors.white60,
+                tabs: [
+                  Tab(text: 'Posts'),
+                  Tab(text: 'Liked'),
+                  Tab(text: 'Saved'),
+                ],
+              ),
+            ),
+        ],
+        body: TabBarView(
+          children: [
+            _PostGrid(
+              postsAsync,
+              title: '@${user.username}',
+              empty: 'No posts yet',
+              onRetry: () => ref.invalidate(userVideosProvider(user.uid)),
+            ),
+            if (isSelf) ...[
+              _PostGrid(
+                ref.watch(likedVideosProvider),
+                title: 'Liked',
+                empty: 'Posts you like appear here',
+                onRetry: () => ref.invalidate(likedVideosProvider),
+              ),
+              _PostGrid(
+                ref.watch(savedVideosProvider),
+                title: 'Saved',
+                empty: 'Save dishes you want to try',
+                onRetry: () => ref.invalidate(savedVideosProvider),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Stat extends StatelessWidget {
+  final String label;
+  final int value;
+
+  const _Stat(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) {
     return Column(
       children: [
         Text(
-          value,
+          formatCount(value),
           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
-        const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.grey)),
+        Text(label, style: const TextStyle(color: Colors.white60)),
       ],
     );
   }
 }
 
-class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
-  final TabBar _tabBar;
+class _PostGrid extends StatelessWidget {
+  final AsyncValue<List<VideoModel>> postsAsync;
+  final String title;
+  final String empty;
+  final VoidCallback onRetry;
 
-  _SliverAppBarDelegate(this._tabBar);
-
-  @override
-  double get minExtent => _tabBar.preferredSize.height;
-  @override
-  double get maxExtent => _tabBar.preferredSize.height;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    return Container(color: AppTheme.backgroundColor, child: _tabBar);
-  }
+  const _PostGrid(
+    this.postsAsync, {
+    required this.title,
+    required this.empty,
+    required this.onRetry,
+  });
 
   @override
-  bool shouldRebuild(_SliverAppBarDelegate oldDelegate) {
-    return false;
+  Widget build(BuildContext context) {
+    return postsAsync.when(
+      skipLoadingOnReload: true,
+      data: (posts) => posts.isEmpty
+          ? EmptyState(icon: Icons.grid_on, title: empty)
+          : GridView.builder(
+              padding: const EdgeInsets.only(bottom: navigationBarInset),
+              gridDelegate: postGridDelegate,
+              itemCount: posts.length,
+              itemBuilder: (_, index) =>
+                  PostTile(videos: posts, index: index, title: title),
+            ),
+      loading: () => const Center(child: CircularProgressIndicator()),
+      error: (_, _) => EmptyState.error(onAction: onRetry),
+    );
   }
 }

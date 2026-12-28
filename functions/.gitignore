@@ -13,3 +13,6 @@ npm-debug.log
 yarn-error.log
 firebase-debug.log
 firebase-debug.*.log
+
+# Demo videos, see scripts/fetch-demo-clips.js
+demo-media/

@@ -1,11 +1,30 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-
-import 'package:akalt/providers/auth_provider.dart';
-import 'signup_screen.dart';
+import '../../providers/auth_provider.dart';
+import '../../services/auth_service.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/session.dart';
+import '../../widgets/common.dart';
 import '../main_layout.dart';
+import 'signup_screen.dart';
+
+void openApp(BuildContext context) {
+  Navigator.pushAndRemoveUntil(
+    context,
+    MaterialPageRoute(builder: (_) => const MainLayout()),
+    (_) => false,
+  );
+}
+
+String? validateEmail(String? value) {
+  final text = value?.trim() ?? '';
+  return RegExp(r'^\S+@\S+\.\S+$').hasMatch(text)
+      ? null
+      : 'Enter a valid email address';
+}
+
+String? validatePassword(String? value) =>
+    (value?.length ?? 0) >= 6 ? null : 'Password must be at least 6 characters';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -15,63 +34,60 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-  bool _isLoading = false;
-  String? _errorMessage;
+  bool _isBusy = false;
+  String? _error;
 
-  Future<void> _handleLogin() async {
-    final email = _emailController.text.trim();
-    final password = _passwordController.text;
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
 
-    if (email.isEmpty || !email.contains('@')) {
-      setState(() {
-        _errorMessage = 'Please enter a valid email address';
-      });
-      return;
-    }
-
-    if (password.isEmpty || password.length < 6) {
-      setState(() {
-        _errorMessage = 'Password must be at least 6 characters';
-      });
-      return;
-    }
-
+  Future<void> _run(Future<void> Function(AuthService auth) signIn) async {
     setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      _isBusy = true;
+      _error = null;
     });
-
     try {
-      debugPrint('Attempting login for: $email');
-      final authService = ref.read(authServiceProvider);
-      await authService.signInWithEmailAndPassword(email, password);
-      debugPrint('Login successful');
+      await signIn(ref.read(authServiceProvider));
+      if (mounted) openApp(context);
+    } catch (e) {
+      if (mounted) setState(() => _error = authErrorMessage(e));
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
 
+  void _logIn() {
+    if (!_formKey.currentState!.validate()) return;
+    _run(
+      (auth) =>
+          auth.signIn(_emailController.text.trim(), _passwordController.text),
+    );
+  }
+
+  Future<void> _resetPassword() async {
+    final email = _emailController.text.trim();
+    if (validateEmail(email) != null) {
+      setState(() => _error = 'Enter your email above, then tap this again.');
+      return;
+    }
+    setState(() => _error = null);
+    try {
+      await ref.read(authServiceProvider).sendPasswordReset(email);
       if (mounted) {
-        Navigator.pushReplacement(
+        showMessage(
           context,
-          MaterialPageRoute(builder: (_) => const MainLayout()),
+          'If $email has an account, a reset link is on '
+          'its way.',
         );
       }
-    } on FirebaseAuthException catch (e) {
-      debugPrint('Login error: ${e.code} - ${e.message}');
-      setState(() {
-        _errorMessage = 'Firebase Auth Error (${e.code}): ${e.message}';
-      });
-    } catch (e, stackTrace) {
-      debugPrint('Unexpected error: $e');
-      debugPrint('Stack trace: $stackTrace');
-      setState(() {
-        _errorMessage = 'Unexpected Error: $e';
-      });
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
+    } catch (e) {
+      if (mounted) setState(() => _error = authErrorMessage(e));
     }
   }
 
@@ -81,119 +97,106 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SizedBox(height: 24),
-                  Text(
-                    'Welcome Back',
-                    style: Theme.of(context).textTheme.headlineMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 32),
-                  TextField(
-                    controller: _emailController,
-                    decoration: const InputDecoration(
-                      labelText: 'Email',
-                      prefixIcon: Icon(Icons.email_outlined),
-                    ),
-                    keyboardType: TextInputType.emailAddress,
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _passwordController,
-                    decoration: const InputDecoration(
-                      labelText: 'Password',
-                      prefixIcon: Icon(Icons.lock_outline),
-                    ),
-                    obscureText: true,
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: () {
-                        // Navigate to Forgot Password
-                      },
-                      child: const Text('Forgot Password?'),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  if (_errorMessage != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Text(
-                        _errorMessage!,
-                        style: const TextStyle(color: Colors.red),
-                        textAlign: TextAlign.center,
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'AKALT',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.displayLarge?.copyWith(
+                        color: AppTheme.primaryColor,
+                        letterSpacing: 2,
                       ),
                     ),
-                  ElevatedButton(
-                    onPressed: _isLoading ? null : _handleLogin,
-                    style: ElevatedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Find your next meal in Bahrain',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white60),
                     ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('Login'),
-                  ),
-                  const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Google Sign In not implemented yet'),
+                    const SizedBox(height: 32),
+                    TextFormField(
+                      controller: _emailController,
+                      validator: validateEmail,
+                      keyboardType: TextInputType.emailAddress,
+                      autofillHints: const [AutofillHints.email],
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Email',
+                        prefixIcon: Icon(Icons.email_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _passwordController,
+                      validator: validatePassword,
+                      obscureText: true,
+                      autofillHints: const [AutofillHints.password],
+                      onFieldSubmitted: (_) => _logIn(),
+                      decoration: const InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: Icon(Icons.lock_outline),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: _isBusy ? null : _resetPassword,
+                        child: const Text('Forgot password?'),
+                      ),
+                    ),
+                    if (_error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Text(
+                          _error!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: AppTheme.errorColor),
                         ),
-                      );
-                    },
-                    icon: const Icon(Icons.g_mobiledata, size: 28),
-                    label: const Text('Sign in with Google'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.grey),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Text("Don't have an account?"),
-                      TextButton(
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (context) => const SignupScreen(),
-                            ),
-                          );
-                        },
-                        child: const Text('Sign Up'),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  if (kDebugMode)
+                    BusyButton(
+                      isBusy: _isBusy,
+                      label: 'Log in',
+                      onPressed: _logIn,
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _isBusy
+                          ? null
+                          : () => _run((auth) => auth.signInWithGoogle()),
+                      icon: const Icon(Icons.g_mobiledata, size: 28),
+                      label: const Text('Continue with Google'),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.grey),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     TextButton(
-                      onPressed: () {
-                        Navigator.pushReplacement(
-                          context,
-                          MaterialPageRoute(builder: (_) => const MainLayout()),
-                        );
-                      },
-                      child: const Text(
-                        'Debug Bypass (Login)',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const SignupScreen()),
                       ),
+                      child: const Text('New here? Create an account'),
                     ),
-                  const SizedBox(height: 24),
-                ],
+                    TextButton(
+                      onPressed: () => openApp(context),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white60,
+                      ),
+                      child: const Text('Browse without an account'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

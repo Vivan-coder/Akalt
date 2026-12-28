@@ -73,9 +73,15 @@ class AppTheme {
       ),
 
       // AppBar Theme
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: Color(0xFF2C2C2C),
+        contentTextStyle: TextStyle(color: Colors.white, fontSize: 15),
+        actionTextColor: primaryColor,
+      ),
       appBarTheme: AppBarTheme(
         backgroundColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: true,
         titleTextStyle: GoogleFonts.poppins(
           color: onBackground,

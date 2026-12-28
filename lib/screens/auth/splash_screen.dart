@@ -1,4 +1,3 @@
-import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/auth_provider.dart';
@@ -7,6 +6,9 @@ import '../main_layout.dart';
 import 'login_screen.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
+  /// Lets notification taps wait until there is a screen to open on top of.
+  static bool isShowing = true;
+
   const SplashScreen({super.key});
 
   @override
@@ -21,32 +23,20 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   }
 
   Future<void> _checkAuth() async {
-    // Artificial delay for splash effect
-    await Future.delayed(const Duration(seconds: 2));
-
-    if (!mounted) return;
-
+    var isLoggedIn = false;
     try {
-      // Add timeout to prevent infinite hang
-      final user = await ref
-          .read(authStateProvider.future)
-          .timeout(
-            const Duration(seconds: 10),
-            // Fall back to the persisted session instead of forcing a re-login
-            onTimeout: () => FirebaseAuth.instance.currentUser,
-          );
-
-      if (!mounted) return;
-      _navigate(user != null);
+      // The first event arrives once the saved session has been restored.
+      final auth = ref.read(authServiceProvider);
+      final user = await auth.authStateChanges.first.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => auth.currentUser,
+      );
+      isLoggedIn = user != null;
     } catch (e) {
-      // If error or timeout, go to login
       debugPrint('Auth check failed: $e');
-      if (!mounted) return;
-      _navigate(false);
     }
-  }
-
-  void _navigate(bool isLoggedIn) {
+    if (!mounted) return;
+    SplashScreen.isShowing = false;
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
@@ -67,14 +57,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
               'AKALT',
               style: Theme.of(context).textTheme.displayLarge?.copyWith(
                 color: Colors.white,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 2.0,
+                letterSpacing: 2,
               ),
             ),
             const SizedBox(height: 20),
-            const CircularProgressIndicator(
-              valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-            ),
+            const CircularProgressIndicator(color: Colors.white),
           ],
         ),
       ),

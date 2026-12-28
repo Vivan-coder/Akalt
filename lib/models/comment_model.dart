@@ -1,3 +1,5 @@
+import 'date_parsing.dart';
+
 class CommentModel {
   final String id;
   final String userId;
@@ -6,7 +8,7 @@ class CommentModel {
   final String text;
   final DateTime createdAt;
 
-  CommentModel({
+  const CommentModel({
     required this.id,
     required this.userId,
     required this.username,
@@ -22,7 +24,7 @@ class CommentModel {
       'username': username,
       'userPhotoUrl': userPhotoUrl,
       'text': text,
-      'createdAt': createdAt.toIso8601String(),
+      'createdAt': createdAt.toUtc().toIso8601String(),
     };
   }
 
@@ -33,9 +35,7 @@ class CommentModel {
       username: map['username'] ?? '',
       userPhotoUrl: map['userPhotoUrl'],
       text: map['text'] ?? '',
-      createdAt: map['createdAt'] != null
-          ? DateTime.parse(map['createdAt'])
-          : DateTime.now(),
+      createdAt: parseDate(map['createdAt']) ?? DateTime.now(),
     );
   }
 }

@@ -1,27 +1,25 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../services/user_service.dart';
 import '../models/user_model.dart';
+import '../services/storage_service.dart';
+import '../services/user_service.dart';
 import 'auth_provider.dart';
-import 'video_provider.dart';
 
-final userServiceProvider = Provider<UserService>((ref) {
-  return UserService(ref.read(videoServiceProvider));
+final userServiceProvider = Provider<UserService>((ref) => UserService());
+
+final storageServiceProvider = Provider<StorageService>((ref) {
+  return StorageService();
 });
 
-// Stream to check if current user is following target user
-final isFollowingProvider = StreamProvider.family<bool, String>((
+/// Whether the signed-in user follows this person or restaurant.
+final isFollowingProvider = Provider.autoDispose.family<bool, String>((
   ref,
-  targetUserId,
+  targetId,
 ) {
-  final currentUser = ref.watch(currentUserProvider);
-  if (currentUser == null) return Stream.value(false);
-  return ref
-      .watch(userServiceProvider)
-      .isFollowing(currentUser.uid, targetUserId);
+  final user = ref.watch(userDetailsProvider).value;
+  return user?.following.contains(targetId) ?? false;
 });
 
-// Stream user by ID
-final userByIdProvider = StreamProvider.family<UserModel?, String>((
+final userByIdProvider = StreamProvider.autoDispose.family<UserModel?, String>((
   ref,
   userId,
 ) {

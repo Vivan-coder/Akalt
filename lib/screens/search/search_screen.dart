@@ -1,9 +1,18 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'dart:async';
-import '../../theme/app_theme.dart';
-import '../profile/restaurant_profile_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/restaurant_provider.dart';
+import '../../providers/video_provider.dart';
+import '../../services/search_service.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/bahrain.dart';
+import '../../widgets/common.dart';
+import '../main_layout.dart';
+import '../profile/restaurant_profile_screen.dart';
+
+const _recentSearchesKey = 'recent_searches';
 
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
@@ -13,212 +22,209 @@ class SearchScreen extends ConsumerStatefulWidget {
 }
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
-  final TextEditingController _searchController = TextEditingController();
-  String _searchQuery = '';
+  final _controller = TextEditingController();
+  final _search = SearchService();
   Timer? _debounce;
+  String _query = '';
+  List<String> _recent = [];
 
   @override
   void initState() {
     super.initState();
-    _searchController.addListener(_onSearchChanged);
+    _loadRecent();
   }
 
   @override
   void dispose() {
-    _searchController.removeListener(_onSearchChanged);
-    _searchController.dispose();
     _debounce?.cancel();
+    _controller.dispose();
     super.dispose();
   }
 
-  void _onSearchChanged() {
-    if (_debounce?.isActive ?? false) _debounce!.cancel();
-    _debounce = Timer(const Duration(milliseconds: 500), () {
-      if (mounted) {
-        setState(() {
-          _searchQuery = _searchController.text.trim();
-        });
-      }
+  Future<void> _loadRecent() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(
+      () => _recent = preferences.getStringList(_recentSearchesKey) ?? [],
+    );
+  }
+
+  Future<void> _saveRecent(List<String> searches) async {
+    setState(() => _recent = searches);
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setStringList(_recentSearchesKey, searches);
+  }
+
+  void _onChanged(String text) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) setState(() => _query = text.trim());
     });
+  }
+
+  void _submit(String text) {
+    _debounce?.cancel();
+    final query = text.trim();
+    setState(() => _query = query);
+    if (query.isEmpty) return;
+    _saveRecent([query, ..._recent.where((r) => r != query)].take(8).toList());
+  }
+
+  void _searchFor(String text) {
+    _controller.text = text;
+    _submit(text);
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Discover'), centerTitle: false),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: _searchController,
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              controller: _controller,
+              onChanged: _onChanged,
+              onSubmitted: _submit,
+              textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                hintText: 'Search dishes, restaurants...',
+                hintText: 'Dishes, restaurants, areas or #tags',
                 prefixIcon: const Icon(Icons.search),
-                filled: true,
-                fillColor: AppTheme.surfaceColor,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                suffixIcon: _searchController.text.isNotEmpty
-                    ? IconButton(
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear',
                         icon: const Icon(Icons.clear),
                         onPressed: () {
-                          _searchController.clear();
-                          setState(() {
-                            _searchQuery = '';
-                          });
+                          _controller.clear();
+                          _submit('');
                         },
-                      )
-                    : null,
+                      ),
               ),
-            ),
-            const SizedBox(height: 24),
-            if (_searchQuery.isEmpty) ...[
-              const Text(
-                'Recent Searches',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [
-                  _buildSearchChip('Burgers'),
-                  _buildSearchChip('Sushi'),
-                  _buildSearchChip('Manama'),
-                ],
-              ),
-              const SizedBox(height: 32),
-              const Text(
-                'Popular Cuisines',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: GridView.count(
-                  crossAxisCount: 2,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 16,
-                  childAspectRatio: 1.5,
-                  children: [
-                    _buildCuisineCard('Italian', Colors.redAccent),
-                    _buildCuisineCard('Japanese', Colors.orangeAccent),
-                    _buildCuisineCard('Arabic', Colors.green),
-                    _buildCuisineCard('Indian', Colors.purpleAccent),
-                  ],
-                ),
-              ),
-            ] else ...[
-              Text(
-                'Results for "$_searchQuery"',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Expanded(
-                child: Consumer(
-                  builder: (context, ref, child) {
-                    final searchResultsAsync = ref.watch(
-                      searchRestaurantsProvider(_searchQuery),
-                    );
-
-                    return searchResultsAsync.when(
-                      data: (restaurants) {
-                        if (restaurants.isEmpty) {
-                          return const Center(child: Text('No results found'));
-                        }
-                        return ListView.builder(
-                          itemCount: restaurants.length,
-                          itemBuilder: (context, index) {
-                            final restaurant = restaurants[index];
-                            return ListTile(
-                              leading: CircleAvatar(
-                                backgroundImage: NetworkImage(
-                                  restaurant.imageUrl,
-                                ),
-                                backgroundColor: Colors.grey,
-                              ),
-                              title: Text(restaurant.name),
-                              subtitle: Text(
-                                '${restaurant.cuisine} • ${restaurant.address}',
-                              ),
-                              trailing: const Icon(
-                                Icons.arrow_forward_ios,
-                                size: 16,
-                              ),
-                              onTap: () {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (context) =>
-                                        RestaurantProfileScreen(
-                                          restaurant: restaurant,
-                                        ),
-                                  ),
-                                );
-                              },
-                            );
-                          },
-                        );
-                      },
-                      loading: () =>
-                          const Center(child: CircularProgressIndicator()),
-                      error: (error, stack) =>
-                          Center(child: Text('Error: $error')),
-                    );
-                  },
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSearchChip(String label) {
-    return ActionChip(
-      label: Text(label),
-      backgroundColor: AppTheme.surfaceColor,
-      labelStyle: const TextStyle(color: Colors.grey),
-      onPressed: () {
-        _searchController.text = label;
-        setState(() {
-          _searchQuery = label;
-        });
-      },
-    );
-  }
-
-  Widget _buildCuisineCard(String label, Color color) {
-    return GestureDetector(
-      onTap: () {
-        _searchController.text = label;
-        setState(() {
-          _searchQuery = label;
-        });
-      },
-      child: Container(
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.2),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: color.withValues(alpha: 0.5)),
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontWeight: FontWeight.bold,
-              fontSize: 18,
             ),
           ),
-        ),
+          Expanded(child: _query.isEmpty ? _buildIdeas() : _buildResults()),
+        ],
       ),
+    );
+  }
+
+  Widget _buildIdeas() {
+    const heading = TextStyle(fontSize: 18, fontWeight: FontWeight.bold);
+    Widget chips(List<String> labels) => Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final label in labels)
+          ActionChip(
+            label: Text(label),
+            backgroundColor: AppTheme.surfaceColor,
+            labelStyle: const TextStyle(color: Colors.white),
+            onPressed: () => _searchFor(label),
+          ),
+      ],
+    );
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, navigationBarInset + 16),
+      children: [
+        if (_recent.isNotEmpty) ...[
+          Row(
+            children: [
+              const Expanded(child: Text('Recent searches', style: heading)),
+              TextButton(
+                onPressed: () => _saveRecent([]),
+                child: const Text('Clear'),
+              ),
+            ],
+          ),
+          chips(_recent),
+          const SizedBox(height: 24),
+        ],
+        const Text('Cuisines', style: heading),
+        const SizedBox(height: 8),
+        chips(cuisines.where((c) => c != 'Other').toList()),
+        const SizedBox(height: 24),
+        const Text('Areas', style: heading),
+        const SizedBox(height: 8),
+        chips(bahrainAreas),
+      ],
+    );
+  }
+
+  Widget _buildResults() {
+    final restaurantsAsync = ref.watch(restaurantsProvider);
+    final postsAsync = ref.watch(recentVideosProvider);
+    if (restaurantsAsync.isLoading || postsAsync.isLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (restaurantsAsync.hasError || postsAsync.hasError) {
+      return EmptyState.error(
+        onAction: () {
+          ref
+            ..invalidate(restaurantsProvider)
+            ..invalidate(recentVideosProvider);
+        },
+      );
+    }
+
+    final blocked =
+        ref.watch(userDetailsProvider).value?.blockedUsers ?? const [];
+    final restaurants = _search.restaurants(_query, restaurantsAsync.value!);
+    final posts = _search
+        .posts(_query, postsAsync.value!)
+        .where((post) => !blocked.contains(post.userId))
+        .toList();
+    if (restaurants.isEmpty && posts.isEmpty) {
+      return EmptyState(
+        icon: Icons.search_off,
+        title: 'Nothing found for "$_query"',
+        message: 'Try a dish, a cuisine or an area.',
+      );
+    }
+
+    return CustomScrollView(
+      slivers: [
+        SliverList.builder(
+          itemCount: restaurants.length,
+          itemBuilder: (_, index) {
+            final restaurant = restaurants[index];
+            return ListTile(
+              leading: Avatar(url: restaurant.imageUrl, name: restaurant.name),
+              title: Text(restaurant.name),
+              subtitle: Text('${restaurant.cuisine} • ${restaurant.address}'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      RestaurantProfileScreen(restaurantId: restaurant.id),
+                ),
+              ),
+            );
+          },
+        ),
+        if (posts.isNotEmpty)
+          const SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                'Posts',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+        SliverGrid.builder(
+          gridDelegate: postGridDelegate,
+          itemCount: posts.length,
+          itemBuilder: (_, index) =>
+              PostTile(videos: posts, index: index, title: _query),
+        ),
+        const SliverPadding(
+          padding: EdgeInsets.only(bottom: navigationBarInset + 16),
+        ),
+      ],
     );
   }
 }

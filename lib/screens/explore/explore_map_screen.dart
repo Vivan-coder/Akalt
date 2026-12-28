@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart';
 import '../../models/restaurant_model.dart';
-import '../profile/restaurant_profile_screen.dart';
 import '../../providers/restaurant_provider.dart';
-import '../../services/geo_search_service.dart';
-import 'location_feed_screen.dart';
+import '../../providers/video_provider.dart';
+import '../../services/location_service.dart';
+import '../../theme/app_theme.dart';
+import '../../utils/session.dart';
+import '../../widgets/akalt_map.dart';
+import '../../widgets/common.dart';
+import '../profile/restaurant_profile_screen.dart';
+
+const _nearbyRadiusKm = 2.0;
 
 class ExploreMapScreen extends ConsumerStatefulWidget {
   const ExploreMapScreen({super.key});
@@ -16,265 +22,218 @@ class ExploreMapScreen extends ConsumerStatefulWidget {
 }
 
 class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
-  // Bahrain Center
-  final LatLng _center = const LatLng(26.0667, 50.5577);
-  bool _isLoading = false;
+  bool _isSearching = false;
 
-  void _onMapTap(TapPosition tapPosition, LatLng point) {
-    // Standard tap logic
-  }
-
-  void _onMapLongPress(TapPosition tapPosition, LatLng point) async {
-    setState(() {
-      _isLoading = true;
-    });
-
-    final geoService = ref.read(geoSearchServiceProvider);
-
-    final videos = await geoService.searchVideosNear(point);
-
-    if (!mounted) return;
-
-    setState(() {
-      _isLoading = false;
-    });
-
-    if (videos.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No videos found within 2km')),
-      );
+  Future<void> _showNearby(
+    LatLng point,
+    List<RestaurantModel> restaurants,
+  ) async {
+    final ids = [
+      for (final r in restaurants)
+        if (distanceInKm(point, LatLng(r.latitude, r.longitude)) <=
+            _nearbyRadiusKm)
+          r.id,
+    ];
+    if (ids.isEmpty) {
+      showMessage(context, 'No restaurants within 2 km of here');
       return;
     }
 
-    // Show horizontal list of videos in BottomSheet
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (context) {
-        return Container(
-          height: 350,
-          decoration: const BoxDecoration(
-            color: Colors.black,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
+    setState(() => _isSearching = true);
+    try {
+      final videos = await ref.read(videoServiceProvider).fetchByAccounts(ids);
+      if (!mounted) return;
+      if (videos.isEmpty) {
+        showMessage(context, 'No posts within 2 km of here yet');
+        return;
+      }
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (_) => SizedBox(
+          height: 320,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.all(16.0),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(
-                  'Nearby Eats (${videos.length})',
+                  'Nearby eats (${videos.length})',
                   style: const TextStyle(
-                    color: Colors.white,
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
               Expanded(
-                child: ListView.builder(
+                child: ListView.separated(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.all(16),
                   itemCount: videos.length,
-                  itemBuilder: (context, index) {
-                    final video = videos[index];
-                    return Container(
-                      width: 200,
-                      margin: const EdgeInsets.only(right: 16, bottom: 32),
-                      child: GestureDetector(
-                        onTap: () {
-                          // Navigate to full feed starting at this video
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => LocationFeedScreen(
-                                videos: videos,
-                                initialIndex: index,
-                                title: 'Nearby Videos',
-                              ),
-                            ),
-                          );
-                        },
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.network(
-                                video.thumbnailUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) =>
-                                    Container(color: Colors.grey),
-                              ),
-                              Positioned(
-                                bottom: 8,
-                                left: 8,
-                                right: 8,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      video.restaurantName,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    Text(
-                                      video.dishName,
-                                      style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: 12,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                  separatorBuilder: (_, _) => const SizedBox(width: 12),
+                  itemBuilder: (_, index) => ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: 150,
+                      child: PostTile(
+                        videos: videos,
+                        index: index,
+                        title: 'Nearby eats',
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 ),
               ),
             ],
           ),
-        );
-      },
+        ),
+      );
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not load nearby posts');
+    } finally {
+      if (mounted) setState(() => _isSearching = false);
+    }
+  }
+
+  void _showRestaurant(RestaurantModel restaurant) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Avatar(
+                  url: restaurant.imageUrl,
+                  name: restaurant.name,
+                  radius: 28,
+                ),
+                title: Text(restaurant.name),
+                subtitle: Text('${restaurant.cuisine} • ${restaurant.address}'),
+              ),
+              const SizedBox(height: 8),
+              BusyButton(
+                isBusy: false,
+                label: 'View restaurant',
+                onPressed: () {
+                  Navigator.pop(sheetContext);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          RestaurantProfileScreen(restaurantId: restaurant.id),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final restaurantsAsync = ref.watch(allRestaurantsProvider);
+    final location = ref.watch(userLocationProvider).value;
 
     return Scaffold(
-      body: restaurantsAsync.when(
-        data: (restaurants) {
-          return Stack(
-            children: [
-              FlutterMap(
-                options: MapOptions(
-                  initialCenter: _center, // Bahrain
-                  initialZoom: 11.0,
-                  onTap: _onMapTap,
-                  onLongPress: _onMapLongPress,
-                ),
+      appBar: AppBar(title: const Text('Map')),
+      body: ref
+          .watch(restaurantsProvider)
+          .when(
+            data: (all) {
+              final restaurants = all.where((r) => r.hasLocation).toList();
+              return Stack(
                 children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.akalt.dev',
-                  ),
-                  MarkerLayer(
-                    markers: restaurants.map((restaurant) {
-                      return Marker(
-                        point: LatLng(
-                          restaurant.latitude,
-                          restaurant.longitude,
-                        ),
-                        width: 40,
-                        height: 40,
-                        child: GestureDetector(
-                          onTap: () {
-                            _showRestaurantPreview(context, restaurant);
-                          },
-                          child: const Icon(
-                            Icons.location_on,
-                            color: Colors.red,
-                            size: 40,
+                  AkaltMap(
+                    onLongPress: (point) => _showNearby(point, restaurants),
+                    markers: [
+                      if (location != null)
+                        Marker(
+                          point: location,
+                          width: 20,
+                          height: 20,
+                          child: const DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.blue,
+                              shape: BoxShape.circle,
+                              border: Border.fromBorderSide(
+                                BorderSide(color: Colors.white, width: 3),
+                              ),
+                            ),
                           ),
                         ),
-                      );
-                    }).toList(),
-                  ),
-                ],
-              ),
-              if (_isLoading)
-                Positioned.fill(
-                  child: Container(
-                    color: Colors.black.withValues(alpha: 0.3),
-                    child: const Center(child: CircularProgressIndicator()),
-                  ),
-                ),
-            ],
-          );
-        },
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, stack) => Center(child: Text('Error: $error')),
-      ),
-    );
-  }
-
-  void _showRestaurantPreview(
-    BuildContext context,
-    RestaurantModel restaurant,
-  ) {
-    showModalBottomSheet(
-      context: context,
-      builder: (context) {
-        return Container(
-          padding: const EdgeInsets.all(16),
-          height: 200,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    backgroundImage: NetworkImage(restaurant.imageUrl),
-                    radius: 30,
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          restaurant.name,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                      for (final restaurant in restaurants)
+                        Marker(
+                          point: LatLng(
+                            restaurant.latitude,
+                            restaurant.longitude,
+                          ),
+                          width: 44,
+                          height: 44,
+                          // The tip of the pin marks the spot.
+                          alignment: Alignment.topCenter,
+                          child: Tooltip(
+                            message: restaurant.name,
+                            child: GestureDetector(
+                              onTap: () => _showRestaurant(restaurant),
+                              child: const Icon(
+                                Icons.location_on,
+                                color: AppTheme.primaryColor,
+                                size: 44,
+                              ),
+                            ),
                           ),
                         ),
-                        Text(
-                          restaurant.cuisine,
-                          style: const TextStyle(color: Colors.grey),
+                    ],
+                  ),
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    top: 12,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
                         ),
-                      ],
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceColor,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: const Text('Hold anywhere to see posts nearby'),
+                      ),
                     ),
                   ),
+                  if (_isSearching)
+                    const Center(child: CircularProgressIndicator()),
                 ],
-              ),
-              const SizedBox(height: 16),
-              Text('Address: ${restaurant.address}'),
-              const Spacer(),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () {
-                    Navigator.pop(context); // Close bottom sheet
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            RestaurantProfileScreen(restaurant: restaurant),
-                      ),
-                    );
-                  },
-                  child: const Text('View Profile'),
-                ),
-              ),
-            ],
+              );
+            },
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (_, _) => EmptyState.error(
+              onAction: () => ref.invalidate(restaurantsProvider),
+            ),
           ),
-        );
-      },
+      floatingActionButton: location == null
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => _showNearby(
+                location,
+                (ref.read(restaurantsProvider).value ?? [])
+                    .where((r) => r.hasLocation)
+                    .toList(),
+              ),
+              backgroundColor: AppTheme.primaryColor,
+              foregroundColor: Colors.white,
+              icon: const Icon(Icons.near_me),
+              label: const Text('Near me'),
+            ),
     );
   }
 }

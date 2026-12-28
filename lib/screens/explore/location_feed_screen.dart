@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../models/video_model.dart';
 import '../../widgets/video/video_feed.dart';
 
+/// A full-screen feed of a fixed set of posts, e.g. one restaurant's.
 class LocationFeedScreen extends StatelessWidget {
   final List<VideoModel> videos;
   final String title;
@@ -17,20 +18,10 @@ class LocationFeedScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-      ),
       backgroundColor: Colors.black,
-      body: videos.isEmpty
-          ? const Center(
-              child: Text(
-                'No videos found in this area',
-                style: TextStyle(color: Colors.white),
-              ),
-            )
-          : VideoFeed(videos: videos, initialIndex: initialIndex),
+      extendBodyBehindAppBar: true,
+      appBar: AppBar(title: Text(title)),
+      body: VideoFeed(videos: videos, initialIndex: initialIndex),
     );
   }
 }
